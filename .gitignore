@@ -1,0 +1,21 @@
+# Python bytecode and cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Pygbag web build outputs
+build/
+
+# Local game data & user settings (optional - remove if you want defaults tracked)
+highscore.json
+mantcha_settings.json
+
+# VS Code & OS files
+.vscode/
+.DS_Store
+Thumbs.db
