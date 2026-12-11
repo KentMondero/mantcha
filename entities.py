@@ -409,166 +409,249 @@ class MatchaMug:
 
 
 class MechanicalKeyboard:
-    """Center/lower retro mechanical keyboard with 3D-beveled keycaps and live lighting."""
+    """
+    88-key Tenkeyless (TKL) mechanical keyboard: function row + PRT/SCR/PAU, full number row,
+    QWERTY/ASDF/ZXCV, modifiers + spacebar, INS/HOME/PGUP/DEL/END/PGDN nav cluster and inverted-T arrows.
+    Themeable, mouse/touch hit-testable (key_at), with per-key press / kill / error flashes.
+    """
 
-    def __init__(self):
-        self.keys = []
-        self.key_by_code = {}
-        self.key_by_char = {}
-        self.active_timers = {}
-        self.flash_mode = "normal"
-        self.flash_timer = 0.0
+    FLASH_TIME = 0.36
 
-        self.font_key = pygame.font.SysFont("consolas", 15, bold=True)
-        self.font_mod = pygame.font.SysFont("consolas", 12, bold=True)
+    def __init__(self, theme: str = S.DEFAULT_KEYBOARD_THEME):
+        self.keys: list[dict] = []
+        self.key_by_id: dict[str, dict] = {}
+        self.key_by_code: dict[int, str] = {}
+        self.key_by_char: dict[str, str] = {}
+        self.key_timers: dict[str, float] = {}
+        self.key_modes: dict[str, str] = {}   # "press" | "valid" | "invalid"
+        self.hover_id: str | None = None
+        self.theme_key = S.DEFAULT_KEYBOARD_THEME
+        self.theme = S.KEYBOARD_THEMES[self.theme_key]
+        self.set_theme(theme)
 
-        self.chassis_rect = pygame.Rect(68, 344, 824, 274)
+        self.font_key = pygame.font.SysFont("consolas", 13, bold=True)
+        self.font_mod = pygame.font.SysFont("consolas", 10, bold=True)
+        self.font_skill = pygame.font.SysFont("consolas", 10, bold=True)
+
+        self.chassis_rect = pygame.Rect(*S.KB_RECT)
         self._build_layout()
 
+    # Backwards-compatible alias
+    @property
+    def active_timers(self) -> dict[str, float]:
+        return self.key_timers
+
+    def set_theme(self, theme_key: str):
+        if theme_key in S.KEYBOARD_THEMES:
+            self.theme_key = theme_key
+            self.theme = S.KEYBOARD_THEMES[theme_key]
+
     def _build_layout(self):
-        pad_x = 18
-        pad_y = 16
-        gap = 6
+        pad_x, pad_top, pad_bot, gap = 14, 12, 12, 4
+        fn_gap = 6  # extra breathing room under the function row
         inner_w = self.chassis_rect.w - pad_x * 2
-        row_h = 44
+        inner_h = self.chassis_rect.h - pad_top - pad_bot - fn_gap
+        ux = inner_w / S.KB_GRID_UNITS
+        uy = inner_h / 6.0
+        for kid, label, code, x_u, row, w_u, ch in S.KEYBOARD_TKL:
+            x = self.chassis_rect.x + pad_x + x_u * ux
+            y = self.chassis_rect.y + pad_top + row * uy + (fn_gap if row > 0 else 0)
+            rect = pygame.Rect(int(round(x + gap / 2)), int(round(y + gap / 2)),
+                               int(round(w_u * ux - gap)), int(round(uy - gap)))
+            entry = {
+                "id": kid, "label": label, "code": code, "rect": rect, "char": ch, "row": row,
+                "is_mod": not (len(label) == 1 and label.isalnum()),
+            }
+            self.keys.append(entry)
+            self.key_by_id[kid] = entry
+            if code is not None:
+                self.key_by_code[code] = kid
+            if ch is not None:
+                self.key_by_char[ch.upper()] = kid
 
-        for r_idx, row in enumerate(S.KEYBOARD_ROWS):
-            total_units = sum(item[2] for item in row)
-            unit_w = (inner_w - gap * (len(row) - 1)) / total_units
-            cursor_x = float(self.chassis_rect.x + pad_x)
-            y = self.chassis_rect.y + pad_y + r_idx * (row_h + 6)
+    # ------------------------------------------------------------------
+    def key_at(self, pos) -> dict | None:
+        """Mouse / touch hit-test: returns the key dict under `pos`, or None."""
+        if not self.chassis_rect.collidepoint(pos):
+            return None
+        for key in self.keys:
+            if key["rect"].collidepoint(pos):
+                return key
+        return None
 
-            for k_idx, (label, code, units) in enumerate(row):
-                w = units * unit_w
-                rect = pygame.Rect(int(round(cursor_x)), y, int(round(w)), row_h)
-                key_id = f"{r_idx}_{k_idx}"
-                is_mod = len(label) > 1
-                entry = {
-                    "id": key_id,
-                    "label": label,
-                    "code": code,
-                    "rect": rect,
-                    "is_mod": is_mod,
-                }
-                self.keys.append(entry)
-                if code is not None:
-                    self.key_by_code[code] = key_id
-                if len(label) == 1 and label.isalpha():
-                    self.key_by_char[label.upper()] = key_id
-                cursor_x += w + gap
+    def set_hover(self, pos):
+        key = self.key_at(pos) if pos is not None else None
+        self.hover_id = key["id"] if key else None
+
+    def reset(self):
+        """Neutral keyboard: no pressed keys, no flashes (used on every PLAYING enter/exit)."""
+        self.key_timers.clear()
+        self.key_modes.clear()
+        self.hover_id = None
+
+    def press_id(self, key_id: str, duration: float = 0.22, mode: str = "press"):
+        if key_id in self.key_by_id:
+            self.key_timers[key_id] = max(self.key_timers.get(key_id, 0.0), duration)
+            if mode != "press" or self.key_modes.get(key_id) not in ("valid", "invalid"):
+                self.key_modes[key_id] = mode
 
     def trigger_key_code(self, key_code: int, duration: float = 0.22):
         key_id = self.key_by_code.get(key_code)
         if key_id:
-            self.active_timers[key_id] = max(self.active_timers.get(key_id, 0.0), duration)
+            self.press_id(key_id, duration)
 
     def trigger_word_flash(self, word: str, valid: bool):
-        self.flash_mode = "valid" if valid else "invalid"
-        self.flash_timer = 0.36
+        mode = "valid" if valid else "invalid"
         for ch in word.upper():
             key_id = self.key_by_char.get(ch)
             if key_id:
-                self.active_timers[key_id] = 0.36
-        enter_id = self.key_by_code.get(pygame.K_RETURN)
-        if enter_id:
-            self.active_timers[enter_id] = 0.36
+                self.key_timers[key_id] = self.FLASH_TIME
+                self.key_modes[key_id] = mode
+        if valid and "ENTER" in self.key_by_id:
+            self.key_timers["ENTER"] = self.FLASH_TIME
+            self.key_modes["ENTER"] = mode
+
+    def flash_error(self, chars: str):
+        """Crimson flash on the keys of a mistyped prefix (no ENTER)."""
+        for ch in chars.upper():
+            key_id = self.key_by_char.get(ch)
+            if key_id:
+                self.key_timers[key_id] = self.FLASH_TIME
+                self.key_modes[key_id] = "invalid"
 
     def update(self, dt: float):
-        if self.flash_timer > 0:
-            self.flash_timer = max(0.0, self.flash_timer - dt)
-            if self.flash_timer == 0.0:
-                self.flash_mode = "normal"
-
-        expired = []
-        for key_id, t in self.active_timers.items():
-            nt = t - dt
+        for key_id in list(self.key_timers):
+            nt = self.key_timers[key_id] - dt
             if nt <= 0:
-                expired.append(key_id)
+                del self.key_timers[key_id]
+                self.key_modes.pop(key_id, None)
             else:
-                self.active_timers[key_id] = nt
-        for key_id in expired:
-            del self.active_timers[key_id]
+                self.key_timers[key_id] = nt
 
+    # ------------------------------------------------------------------
     def draw(self, surface: pygame.Surface, skill_states: list[dict] | None = None, t: float = 0.0):
-        pygame.draw.rect(
-            surface, S.DESK_SHADOW, self.chassis_rect.move(0, 8), border_radius=14
-        )
-        pygame.draw.rect(surface, S.KB_CHASSIS_EDGE, self.chassis_rect, border_radius=12)
+        th = self.theme
+        pygame.draw.rect(surface, S.DESK_SHADOW, self.chassis_rect.move(0, 8), border_radius=14)
+        pygame.draw.rect(surface, th["frame_edge"], self.chassis_rect, border_radius=12)
         inner_case = self.chassis_rect.inflate(-8, -8)
-        pygame.draw.rect(surface, S.KB_CHASSIS, inner_case, border_radius=10)
+        pygame.draw.rect(surface, th["frame"], inner_case, border_radius=10)
 
-        skill_codes = {pygame.K_F1: 0, pygame.K_F2: 1, pygame.K_F3: 2}
-
+        skill_ids = {"F1": 0, "F2": 1, "F3": 2}
         for key in self.keys:
             rect = key["rect"]
-            lit = key["id"] in self.active_timers
-            press_offset = 3 if lit else 0
-
-            if lit:
-                if self.flash_mode == "valid" and self.flash_timer > 0:
-                    face_col = S.KEY_VALID_FACE
-                    bevel_col = (68, 168, 92)
-                elif self.flash_mode == "invalid" and self.flash_timer > 0:
-                    face_col = S.KEY_INVALID_FACE
-                    bevel_col = (182, 62, 62)
-                else:
-                    face_col = S.KEY_ACTIVE_FACE
-                    bevel_col = S.KEY_ACTIVE_BEVEL
+            lit = key["id"] in self.key_timers
+            mode = self.key_modes.get(key["id"], "press")
+            press_offset = 2 if lit else 0
+            if lit and mode == "valid":
+                face_col, bevel_col = S.KEY_VALID_FACE, (68, 168, 92)
+            elif lit and mode == "invalid":
+                face_col, bevel_col = S.KEY_INVALID_FACE, (182, 62, 62)
+            elif lit:
+                face_col, bevel_col = S.KEY_ACTIVE_FACE, S.KEY_ACTIVE_BEVEL
+            elif key["is_mod"]:
+                face_col, bevel_col = th["mod"], th["mod_bevel"]
             else:
-                face_col = S.KEY_MOD_FACE if key["is_mod"] else S.KEY_FACE
-                bevel_col = S.KEY_MOD_BEVEL if key["is_mod"] else S.KEY_BEVEL
+                face_col, bevel_col = th["key"], th["key_bevel"]
 
-            pygame.draw.rect(surface, bevel_col, rect, border_radius=6)
-            top_rect = pygame.Rect(rect.x + 3, rect.y + 2 + press_offset, rect.w - 6, rect.h - 7)
-            pygame.draw.rect(surface, face_col, top_rect, border_radius=5)
-            pygame.draw.rect(surface, (255, 255, 255), top_rect, width=1, border_radius=5)
+            pygame.draw.rect(surface, bevel_col, rect, border_radius=5)
+            top_rect = pygame.Rect(rect.x + 2, rect.y + 1 + press_offset, rect.w - 4, rect.h - 5)
+            pygame.draw.rect(surface, face_col, top_rect, border_radius=4)
+            if key["id"] == self.hover_id and not lit:
+                hl = pygame.Surface(top_rect.size, pygame.SRCALPHA)
+                hl.fill((255, 255, 255, 60))
+                surface.blit(hl, top_rect.topleft)
+                pygame.draw.rect(surface, S.ACCENT_AMBER, top_rect, width=2, border_radius=4)
 
-            sk_idx = skill_codes.get(key["code"])
+            sk_idx = skill_ids.get(key["id"])
             if skill_states is not None and sk_idx is not None and sk_idx < len(skill_states):
                 self._draw_skill_cap(surface, top_rect, key["label"], skill_states[sk_idx], t)
                 continue
 
+            legend = th["legend"] if not lit else S.KEY_TEXT
             font = self.font_mod if key["is_mod"] else self.font_key
-            lbl_surf = font.render(key["label"], True, S.KEY_TEXT)
+            if key["id"] in ("UP", "DOWN", "LEFT", "RIGHT"):
+                self._draw_arrow(surface, top_rect, key["id"], legend)
+                continue
+            lbl_surf = font.render(key["label"], True, legend)
             surface.blit(lbl_surf, lbl_surf.get_rect(center=top_rect.center))
 
+    @staticmethod
+    def _draw_arrow(surface, r: pygame.Rect, direction: str, col):
+        cx, cy, s = r.centerx, r.centery, 5
+        pts = {
+            "UP": [(cx, cy - s), (cx - s, cy + s - 1), (cx + s, cy + s - 1)],
+            "DOWN": [(cx, cy + s), (cx - s, cy - s + 1), (cx + s, cy - s + 1)],
+            "LEFT": [(cx - s, cy), (cx + s - 1, cy - s), (cx + s - 1, cy + s)],
+            "RIGHT": [(cx + s, cy), (cx - s + 1, cy - s), (cx - s + 1, cy + s)],
+        }[direction]
+        pygame.draw.polygon(surface, col, pts)
+
     def _draw_skill_cap(self, surface: pygame.Surface, r: pygame.Rect, fkey: str, st: dict, t: float):
-        """Skill keycap: colored face, cooldown gauge sweeping down, lock state, ready glow."""
+        """Skill keycap: colored face, cooldown curtain + gauge, padlock when locked, ready glow."""
         col = st["color"]
         locked = st["locked"]
         charge = st["charge"]
         face = (92, 90, 96) if locked else tuple(min(255, int(c * 0.55 + 255 * 0.45)) for c in col)
-        pygame.draw.rect(surface, face, r, border_radius=5)
-
+        pygame.draw.rect(surface, face, r, border_radius=4)
         if not locked and charge < 1.0:
-            # Dark cooldown curtain from the top, shrinking as it recharges
             cover_h = int(r.h * (1.0 - charge))
-            veil = pygame.Surface((r.w, cover_h), pygame.SRCALPHA)
+            veil = pygame.Surface((r.w, max(1, cover_h)), pygame.SRCALPHA)
             veil.fill((20, 18, 24, 150))
             surface.blit(veil, (r.x, r.y))
-            # Gauge bar along bottom edge
-            pygame.draw.rect(surface, (40, 36, 40), (r.x + 4, r.bottom - 6, r.w - 8, 3))
-            pygame.draw.rect(surface, col, (r.x + 4, r.bottom - 6, int((r.w - 8) * charge), 3))
+            pygame.draw.rect(surface, (40, 36, 40), (r.x + 3, r.bottom - 5, r.w - 6, 3))
+            pygame.draw.rect(surface, col, (r.x + 3, r.bottom - 5, int((r.w - 6) * charge), 3))
         if not locked and charge >= 1.0:
-            glow = 2 + int(1.5 + 1.5 * math.sin(t * 6.0))
-            pygame.draw.rect(surface, col, r.inflate(2, 2), width=glow, border_radius=6)
+            glow = 2 + int(1.0 + 1.0 * math.sin(t * 6.0))
+            pygame.draw.rect(surface, col, r.inflate(2, 2), width=glow, border_radius=5)
         if st.get("active"):
-            pygame.draw.rect(surface, (255, 246, 160), r.inflate(4, 4), width=2, border_radius=7)
+            pygame.draw.rect(surface, (255, 246, 160), r.inflate(4, 4), width=2, border_radius=6)
 
         txt_col = (230, 228, 232) if locked else S.KEY_TEXT
-        fk = self.font_mod.render(fkey, True, txt_col)
-        surface.blit(fk, (r.x + 4, r.y + 2))
+        surface.blit(self.font_skill.render(fkey, True, txt_col), (r.x + 3, r.y + 1))
         if locked:
-            name = self.font_mod.render(f"LV{st['unlock']}", True, (255, 210, 120))
-            # tiny padlock
-            lx, ly = r.right - 14, r.y + 5
-            pygame.draw.rect(surface, (255, 210, 120), (lx, ly + 4, 9, 7), border_radius=1)
-            pygame.draw.arc(surface, (255, 210, 120), (lx + 1, ly - 1, 7, 9), 0, math.pi, 2)
+            name = self.font_skill.render(f"LV{st['unlock']}", True, (255, 210, 120))
+            lx, ly = r.right - 11, r.y + 3
+            pygame.draw.rect(surface, (255, 210, 120), (lx, ly + 3, 7, 6), border_radius=1)
+            pygame.draw.arc(surface, (255, 210, 120), (lx + 1, ly - 1, 5, 7), 0, math.pi, 2)
         elif charge < 1.0:
-            name = self.font_mod.render(f"{st['remaining']:.0f}s", True, (255, 255, 255))
+            name = self.font_skill.render(f"{st['remaining']:.0f}s", True, (255, 255, 255))
         else:
-            name = self.font_mod.render(st["short"], True, S.KEY_TEXT)
+            short = {"SPLASH": "SPLASH", "ESPRESSO": "ESPRSO", "SHIELD": "SHIELD"}.get(st["short"], st["short"])
+            name = self.font_skill.render(short, True, S.KEY_TEXT)
         surface.blit(name, name.get_rect(center=(r.centerx, r.centery + 5)))
+
+
+def draw_keyboard_preview(surface: pygame.Surface, rect: pygame.Rect, theme_key: str, t: float = 0.0):
+    """Live mini-preview of a keyboard theme (frame + 4 rows of keycaps, one amber-pressed key)."""
+    th = S.KEYBOARD_THEMES.get(theme_key, S.KEYBOARD_THEMES[S.DEFAULT_KEYBOARD_THEME])
+    pygame.draw.rect(surface, S.DESK_SHADOW, rect.move(0, 4), border_radius=9)
+    pygame.draw.rect(surface, th["frame_edge"], rect, border_radius=9)
+    pygame.draw.rect(surface, th["frame"], rect.inflate(-6, -6), border_radius=7)
+    rows = [[1] * 10 + [1.6], [1.4] + [1] * 9 + [1.4], [1.8] + [1] * 8 + [1.9], [1.3, 1.3, 6.0, 1.3, 1.3]]
+    inner = rect.inflate(-16, -14)
+    kh = (inner.h - 3 * 3) / 4
+    pressed = int(t * 2.5) % 10
+    font = pygame.font.SysFont("consolas", 9, bold=True)
+    legends = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
+    for ri, units in enumerate(rows):
+        uw = (inner.w - 3 * (len(units) - 1)) / sum(units)
+        x = float(inner.x)
+        y = inner.y + ri * (kh + 3)
+        for ki, u in enumerate(units):
+            w = u * uw
+            kr = pygame.Rect(int(x), int(y), int(w), int(kh))
+            is_mod = u > 1.05 or ri == 0 and ki == len(units) - 1
+            lit = ri == 1 and ki == 1 + pressed % 9
+            face = S.KEY_ACTIVE_FACE if lit else (th["mod"] if is_mod else th["key"])
+            bev = S.KEY_ACTIVE_BEVEL if lit else (th["mod_bevel"] if is_mod else th["key_bevel"])
+            pygame.draw.rect(surface, bev, kr, border_radius=3)
+            pygame.draw.rect(surface, face, kr.inflate(-2, -3).move(0, -1), border_radius=3)
+            if 0 < ri < 4 and not is_mod:
+                idx = ki - 1
+                if 0 <= idx < len(legends[ri - 1]) if ri - 1 < 3 else False:
+                    ls = font.render(legends[ri - 1][idx], True, S.KEY_TEXT if lit else th["legend"])
+                    surface.blit(ls, ls.get_rect(center=kr.center))
+            x += w + 3
 
 
 class ExplosionEffect:

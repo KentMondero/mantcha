@@ -12,6 +12,7 @@ from entities import (
     MechanicalKeyboard,
     NotepadHUD,
     StudentPortrait,
+    draw_keyboard_preview,
 )
 from managers import DialogueSequence, GameManager, HighScoreManager, SettingsStore
 
@@ -39,7 +40,7 @@ class AntSwarmGame:
     STATE_SETTINGS = "SETTINGS"
     STATE_INTRO = "INTRO"
     STATE_PLAYING = "PLAYING"
-    STATE_LEVEL_CLEAR = "LEVEL_CLEAR"
+    STATE_HOW_TO_PLAY = "HOW_TO_PLAY"
     STATE_SHOP = "SHOP"
     STATE_PAUSED = "PAUSED"
     STATE_GAME_OVER = "GAME_OVER"
@@ -98,7 +99,7 @@ class AntSwarmGame:
         self.notepad = NotepadHUD()
         self.boss_screen = BossTerminalScreen()
         self.mug = MatchaMug()
-        self.keyboard = MechanicalKeyboard()
+        self.keyboard = MechanicalKeyboard(self.settings.get("keyboard_theme"))
         self.portrait = StudentPortrait()
 
         self.sound_mgr = sound_mgr or SoundManager(
@@ -128,32 +129,45 @@ class AntSwarmGame:
         self.vn_skip_btn = pygame.Rect(0, 0, 0, 0)
         self._chars_since_tick = 0
 
-        # Menus
-        self.menu_buttons: dict[str, pygame.Rect] = {}
-        self.settings_rows: list[tuple[str, pygame.Rect]] = []
+        # Menus / overlays
         self.settings_cursor = 0
+        self.settings_return_state = self.STATE_MENU
+        self.howto_return_state = self.STATE_MENU
+        self.howto_pending_start = False
         self.shop_cursor = 0
-        self.shop_rows: list[pygame.Rect] = []
-        self.shop_continue_btn = pygame.Rect(0, 0, 0, 0)
-        self.next_level_btn = pygame.Rect(0, 0, 0, 0)
         self.credits_scroll = 0.0
-        self.credits_btn = pygame.Rect(0, 0, 0, 0)
 
         self.font_hero = pygame.font.SysFont("consolas", 34, bold=True)
         self.font_h2 = pygame.font.SysFont("consolas", 22, bold=True)
         self.font_vn = pygame.font.SysFont("consolas", 19, bold=True)
         self.font_body = pygame.font.SysFont("consolas", 16, bold=True)
         self.font_small = pygame.font.SysFont("consolas", 13, bold=True)
+        self.font_tiny = pygame.font.SysFont("consolas", 11, bold=True)
 
     # ==================================================================
     # State transitions
     # ==================================================================
+    def set_state(self, new_state: str):
+        """Single entry point for state changes. Entering or leaving PLAYING wipes every key timer /
+        flash so the desk keyboard is always neutral when gameplay starts or stops."""
+        old = self.state
+        if old != new_state and self.STATE_PLAYING in (old, new_state):
+            self.keyboard.reset()
+        self.state = new_state
+
     def set_mode(self, mode: str):
         if mode in (S.MODE_STORY, S.MODE_ENDLESS):
             self.selected_mode = mode
             self.settings.set("mode", mode)
 
     def start_selected_mode(self):
+        """START button. The very first run shows How to Play once, then launches."""
+        if not self.settings.get("has_seen_tutorial"):
+            self.open_how_to_play(return_state=self.STATE_MENU, pending_start=True)
+            return
+        self._launch_selected_mode()
+
+    def _launch_selected_mode(self):
         self.manager.set_category(self.settings.get("category"))
         if self.selected_mode == S.MODE_STORY:
             self.manager.reset(S.MODE_STORY)
@@ -165,8 +179,9 @@ class AntSwarmGame:
         self.cutscene_ants.clear()
         self.manager.reset(mode or self.manager.mode)
         self.new_record = False
-        self.state = self.STATE_PLAYING
-        self.sound_mgr.play("wave")
+        self.set_state(self.STATE_PLAYING)
+        if self.manager.is_story:
+            self.sound_mgr.play("wave")
         self.sound_mgr.play_bgm("cafe")
 
     def _begin_cutscene(self, kind: str, beats: list[dict]):
@@ -180,7 +195,7 @@ class AntSwarmGame:
         self._sync_cutscene_scene()
 
     def start_intro(self):
-        self.state = self.STATE_INTRO
+        self.set_state(self.STATE_INTRO)
         self._begin_cutscene("intro", self.INTRO_BEATS)
 
     def finish_intro(self):
@@ -198,49 +213,77 @@ class AntSwarmGame:
             "squished": m.squished,
             "category": S.CATEGORY_LABELS.get(m.category, m.category),
         }
-        self.state = self.STATE_VICTORY
+        self.set_state(self.STATE_VICTORY)
         if hasattr(self.sound_mgr, "prepare_credits_bgm"):
             self.sound_mgr.prepare_credits_bgm()
         self._begin_cutscene("victory", self.VICTORY_BEATS)
 
     def start_credits(self):
-        self.state = self.STATE_CREDITS
+        self.set_state(self.STATE_CREDITS)
         self.credits_scroll = 0.0
         self.sound_mgr.play_bgm("credits")
 
     def exit_credits(self):
-        self.state = self.STATE_MENU
+        self.set_state(self.STATE_MENU)
         self.sound_mgr.play_bgm("cafe")
 
     def open_shop(self):
-        self.state = self.STATE_SHOP
+        self.set_state(self.STATE_SHOP)
         self.shop_cursor = 0
         if self.manager.wave == S.STORY_LEVELS - 1 and hasattr(self.sound_mgr, "prepare_credits_bgm"):
             self.sound_mgr.prepare_credits_bgm()
 
     def leave_shop(self):
         self.manager.advance_story_level()
-        self.state = self.STATE_PLAYING
-
-    def continue_next_level(self):
-        self.manager.advance_to_next_wave()
-        self.state = self.STATE_PLAYING
+        self.set_state(self.STATE_PLAYING)
 
     def retry(self):
+        """RETRY: Story = retry the current level from its checkpoint; Endless = fresh run."""
+        if self.state == self.STATE_CREDITS:
+            self.start_gameplay(S.MODE_STORY)  # new Story run straight away
+            return
         if self.manager.is_story:
             self.manager.retry_from_checkpoint()
-            self.state = self.STATE_PLAYING
+            self.new_record = False
+            self.set_state(self.STATE_PLAYING)
             self.sound_mgr.play("wave")
+            self.sound_mgr.play_bgm("cafe")
         else:
             self.start_gameplay(S.MODE_ENDLESS)
 
+    def switch_bank(self):
+        """Cycle to the next IT word bank (persisted); the next retry uses it."""
+        idx = S.CATEGORIES.index(self.settings.get("category"))
+        cat = S.CATEGORIES[(idx + 1) % len(S.CATEGORIES)]
+        self.settings.set("category", cat)
+        self.manager.set_category(cat)
+        self.sound_mgr.play_keystroke()
+
     def go_menu(self):
-        self.state = self.STATE_MENU
+        self.set_state(self.STATE_MENU)
         self.sound_mgr.play_bgm("cafe")
 
-    def open_settings(self):
-        self.state = self.STATE_SETTINGS
+    def open_settings(self, return_state: str | None = None):
+        self.settings_return_state = return_state or self.STATE_MENU
+        self.set_state(self.STATE_SETTINGS)
         self.settings_cursor = 0
+
+    def close_settings(self):
+        self.set_state(self.settings_return_state)
+
+    def open_how_to_play(self, return_state: str | None = None, pending_start: bool = False):
+        self.howto_return_state = return_state or self.STATE_MENU
+        self.howto_pending_start = pending_start
+        self.set_state(self.STATE_HOW_TO_PLAY)
+
+    def close_how_to_play(self):
+        if not self.settings.get("has_seen_tutorial"):
+            self.settings.set("has_seen_tutorial", True)
+        if self.howto_pending_start:
+            self.howto_pending_start = False
+            self._launch_selected_mode()
+        else:
+            self.set_state(self.howto_return_state)
 
     def handle_cutscene_advance(self):
         if not self.dialogue:
@@ -298,6 +341,7 @@ class AntSwarmGame:
             if event.type == pygame.QUIT:
                 pygame.quit()
                 sys.exit()
+            # SDL turns touchscreen taps into left-clicks, so this covers mouse AND touch
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 self.handle_click(event.pos)
             if event.type == pygame.KEYDOWN:
@@ -308,56 +352,129 @@ class AntSwarmGame:
         self.settings.set("sfx_muted", bool(self.sound_mgr.sfx_muted))
         self.settings.set("bgm_muted", bool(self.sound_mgr.bgm_muted))
 
-    def handle_click(self, pos):
+    # ------------------------------------------------------------------
+    # Clickable layout: one source of truth for drawing AND hit-testing
+    # ------------------------------------------------------------------
+    MENU_PANEL = pygame.Rect(140, 120, 680, 384)
+    SETTINGS_PANEL = pygame.Rect(150, 14, 660, 612)
+    PAUSE_PANEL = pygame.Rect(250, 104, 460, 432)
+    SHOP_PANEL = pygame.Rect(140, 22, 680, 596)
+    GAMEOVER_PANEL = pygame.Rect(220, 92, 520, 456)
+    HOWTO_PANEL = pygame.Rect(48, 16, 864, 608)
+
+    def layout_buttons(self) -> dict[str, pygame.Rect]:
         st = self.state
         if st == self.STATE_MENU:
-            for name, rect in self.menu_buttons.items():
-                if rect.collidepoint(pos):
-                    self.sound_mgr.play_keystroke()
-                    if name == "story":
-                        self.set_mode(S.MODE_STORY)
-                    elif name == "endless":
-                        self.set_mode(S.MODE_ENDLESS)
-                    elif name == "start":
-                        self.start_selected_mode()
-                    elif name == "settings":
-                        self.open_settings()
-                    return
+            p = self.MENU_PANEL
+            return {
+                "story": pygame.Rect(p.x + 30, p.y + 92, 302, 178),
+                "endless": pygame.Rect(p.x + 348, p.y + 92, 302, 178),
+                "start": pygame.Rect(p.x + 30, p.y + 292, 286, 50),
+                "howto": pygame.Rect(p.x + 328, p.y + 292, 168, 50),
+                "settings": pygame.Rect(p.x + 508, p.y + 292, 142, 50),
+            }
+        if st == self.STATE_SETTINGS:
+            return {key: rect for key, rect in self.settings_layout()}
+        if st == self.STATE_PAUSED:
+            p = self.PAUSE_PANEL
+            return {
+                "resume": pygame.Rect(p.x + 30, p.y + 250, p.w - 60, 46),
+                "restart": pygame.Rect(p.x + 30, p.y + 306, 194, 42),
+                "howto": pygame.Rect(p.x + 236, p.y + 306, 194, 42),
+                "settings": pygame.Rect(p.x + 30, p.y + 356, 194, 42),
+                "menu": pygame.Rect(p.x + 236, p.y + 356, 194, 42),
+            }
+        if st == self.STATE_SHOP:
+            p = self.SHOP_PANEL
+            out = {f"buy{i}": pygame.Rect(p.x + 24, p.y + 92 + i * 64, p.w - 48, 56) for i in range(len(S.SHOP_ITEMS))}
+            out["next"] = pygame.Rect(p.centerx - 170, p.bottom - 80, 340, 44)
+            return out
+        if st == self.STATE_GAME_OVER:
+            p = self.GAMEOVER_PANEL
+            y = p.bottom - 96
+            return {
+                "retry": pygame.Rect(p.x + 24, y, 156, 48),
+                "bank": pygame.Rect(p.x + 188, y, 156, 48),
+                "menu": pygame.Rect(p.x + 352, y, 144, 48),
+            }
+        if st == self.STATE_CREDITS:
+            y = S.HEIGHT - 58
+            return {
+                "retry": pygame.Rect(170, y, 200, 42),
+                "bank": pygame.Rect(380, y, 200, 42),
+                "menu": pygame.Rect(590, y, 200, 42),
+            }
+        if st == self.STATE_HOW_TO_PLAY:
+            p = self.HOWTO_PANEL
+            return {"close": pygame.Rect(p.centerx - 160, p.bottom - 62, 320, 46)}
+        return {}
+
+    def activate_button(self, name: str):
+        st = self.state
+        self.sound_mgr.play_keystroke()
+        if st == self.STATE_MENU:
+            {"story": lambda: self.set_mode(S.MODE_STORY), "endless": lambda: self.set_mode(S.MODE_ENDLESS),
+             "start": self.start_selected_mode, "howto": lambda: self.open_how_to_play(self.STATE_MENU),
+             "settings": lambda: self.open_settings(self.STATE_MENU)}[name]()
         elif st == self.STATE_SETTINGS:
-            for idx, (_key, rect) in enumerate(self.settings_rows):
-                if rect.collidepoint(pos):
-                    self.settings_cursor = idx
-                    self.activate_settings_row(idx)
-                    return
-        elif st in (self.STATE_INTRO, self.STATE_VICTORY):
+            keys = self.settings_row_keys()
+            if name in keys:
+                self.settings_cursor = keys.index(name)
+                self.activate_settings_row(self.settings_cursor)
+        elif st == self.STATE_PAUSED:
+            {"resume": lambda: self.set_state(self.STATE_PLAYING), "restart": self.retry,
+             "howto": lambda: self.open_how_to_play(self.STATE_PAUSED),
+             "settings": lambda: self.open_settings(self.STATE_PAUSED), "menu": self.go_menu}[name]()
+        elif st == self.STATE_SHOP:
+            if name == "next":
+                self.leave_shop()
+            else:
+                self.shop_cursor = int(name[3:])
+                self.manager.buy_upgrade(S.SHOP_ITEMS[self.shop_cursor]["key"])
+        elif st in (self.STATE_GAME_OVER, self.STATE_CREDITS):
+            {"retry": self.retry, "bank": self.switch_bank,
+             "menu": self.exit_credits if st == self.STATE_CREDITS else self.go_menu}[name]()
+        elif st == self.STATE_HOW_TO_PLAY and name == "close":
+            self.close_how_to_play()
+
+    def handle_click(self, pos):
+        st = self.state
+        if st in (self.STATE_INTRO, self.STATE_VICTORY):
             if self.vn_skip_btn.collidepoint(pos):
                 self.skip_cutscene()
             else:
                 self.handle_cutscene_advance()
-        elif st == self.STATE_SHOP:
-            if self.shop_continue_btn.collidepoint(pos):
-                self.leave_shop()
+            return
+        if st == self.STATE_PLAYING:
+            key = self.keyboard.key_at(pos)
+            if key is not None:
+                self.press_virtual_key(key)
+            elif self.notepad.rect.collidepoint(pos):
+                self._toggle_all_audio()
+            return
+        for name, rect in self.layout_buttons().items():
+            if rect.collidepoint(pos):
+                self.activate_button(name)
                 return
-            for idx, rect in enumerate(self.shop_rows):
-                if rect.collidepoint(pos):
-                    self.shop_cursor = idx
-                    self.manager.buy_upgrade(S.SHOP_ITEMS[idx]["key"])
-                    return
-        elif st == self.STATE_LEVEL_CLEAR:
-            if self.next_level_btn.collidepoint(pos):
-                self.continue_next_level()
-        elif st == self.STATE_CREDITS:
-            if self.credits_btn.collidepoint(pos):
-                self.exit_credits()
-        elif st == self.STATE_PLAYING and self.notepad.rect.collidepoint(pos):
-            self._toggle_all_audio()
+
+    def press_virtual_key(self, key: dict):
+        """Mouse / touchscreen typing on the 88-key keyboard: same action, animation and sound as a
+        physical key press."""
+        self.keyboard.press_id(key["id"])
+        ch = key["char"]
+        self._handle_play_input(key["code"] or 0, ch.lower() if ch else "", ctrl=False)
 
     def handle_key(self, event):
         key = event.key
         ctrl = bool(pygame.key.get_mods() & pygame.KMOD_CTRL)
-        self.keyboard.trigger_key_code(key)
         st = self.state
+        # Keycap press animation ONLY while actually playing (input isolation)
+        if st == self.STATE_PLAYING:
+            self.keyboard.trigger_key_code(key)
+            self._handle_play_input(key, event.unicode, ctrl)
+            return
 
+        enter = key in (pygame.K_RETURN, pygame.K_KP_ENTER)
         if st == self.STATE_MENU:
             if key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_UP, pygame.K_DOWN, pygame.K_TAB):
                 self.set_mode(S.MODE_ENDLESS if self.selected_mode == S.MODE_STORY else S.MODE_STORY)
@@ -367,71 +484,43 @@ class AntSwarmGame:
             elif key in (pygame.K_2, pygame.K_KP2):
                 self.set_mode(S.MODE_ENDLESS)
             elif key == pygame.K_s:
-                self.open_settings()
+                self.open_settings(self.STATE_MENU)
+            elif key == pygame.K_h:
+                self.open_how_to_play(self.STATE_MENU)
             elif key == pygame.K_m:
                 self._toggle_all_audio()
-            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            elif enter or key == pygame.K_SPACE:
                 self.start_selected_mode()
 
         elif st == self.STATE_SETTINGS:
-            n = len(self.settings_rows) or 12
+            n = len(self.settings_row_keys())
             num_keys = [pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5, pygame.K_6]
             if key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
-                self.state = self.STATE_MENU
+                self.close_settings()
             elif key in (pygame.K_UP, pygame.K_LEFT):
                 self.settings_cursor = (self.settings_cursor - 1) % n
             elif key in (pygame.K_DOWN, pygame.K_RIGHT, pygame.K_TAB):
                 self.settings_cursor = (self.settings_cursor + 1) % n
-            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            elif enter or key == pygame.K_SPACE:
                 self.activate_settings_row(self.settings_cursor)
             elif key in num_keys:
                 idx = num_keys.index(key)
                 self.settings_cursor = idx
                 self.activate_settings_row(idx)
+            elif key == pygame.K_t:
+                self.cycle_keyboard_theme()
+
+        elif st == self.STATE_HOW_TO_PLAY:
+            if enter or key in (pygame.K_SPACE, pygame.K_ESCAPE):
+                self.close_how_to_play()
 
         elif st in (self.STATE_INTRO, self.STATE_VICTORY):
             if key == pygame.K_m and ctrl:
                 self._toggle_all_audio()
             elif key == pygame.K_ESCAPE:
                 self.skip_cutscene()
-            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            elif enter or key == pygame.K_SPACE:
                 self.handle_cutscene_advance()
-
-        elif st == self.STATE_PLAYING:
-            m = self.manager
-            if key == pygame.K_ESCAPE:
-                self.state = self.STATE_PAUSED
-            elif key in (pygame.K_F1, pygame.K_F2, pygame.K_F3):
-                m.activate_skill([pygame.K_F1, pygame.K_F2, pygame.K_F3].index(key))
-            elif key == pygame.K_m and ctrl:
-                self._toggle_all_audio()
-            elif key == pygame.K_BACKSPACE:
-                m.register_backspace()
-            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                if not m.is_boss_wave:
-                    valid, word = m.submit_typed_word()
-                    if word:
-                        self.keyboard.trigger_word_flash(word, valid)
-            elif m.is_boss_wave:
-                if event.unicode and (event.unicode.isalpha() or event.unicode in (" ", ".")):
-                    hit, kw = m.handle_character_input(event.unicode)
-                    if hit and kw:
-                        self.keyboard.trigger_word_flash(kw, True)
-                        self._shake(0.25)
-            elif event.unicode and event.unicode.isalnum():
-                killed, completed = m.handle_character_input(event.unicode)
-                if killed and completed:
-                    self.keyboard.trigger_word_flash(completed, True)
-
-        elif st == self.STATE_LEVEL_CLEAR:
-            if key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
-                self.continue_next_level()
-            elif key == pygame.K_m:
-                self._toggle_all_audio()
-            elif key == pygame.K_r:
-                self.start_gameplay(S.MODE_ENDLESS)
-            elif key == pygame.K_q:
-                self.go_menu()
 
         elif st == self.STATE_SHOP:
             n = len(S.SHOP_ITEMS)
@@ -443,7 +532,7 @@ class AntSwarmGame:
             elif key in num_keys and num_keys.index(key) < n:
                 self.shop_cursor = num_keys.index(key)
                 self.manager.buy_upgrade(S.SHOP_ITEMS[self.shop_cursor]["key"])
-            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            elif enter:
                 if self.shop_cursor >= n:
                     self.leave_shop()
                 else:
@@ -454,42 +543,114 @@ class AntSwarmGame:
                 self._toggle_all_audio()
 
         elif st == self.STATE_PAUSED:
-            if key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER):
-                self.state = self.STATE_PLAYING
+            if key == pygame.K_ESCAPE or enter:
+                self.set_state(self.STATE_PLAYING)
             elif key == pygame.K_m:
                 self._toggle_all_audio()
             elif key == pygame.K_r:
                 self.retry()
+            elif key == pygame.K_h:
+                self.open_how_to_play(self.STATE_PAUSED)
+            elif key == pygame.K_s:
+                self.open_settings(self.STATE_PAUSED)
             elif key == pygame.K_q:
                 self.go_menu()
 
         elif st == self.STATE_GAME_OVER:
-            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_r):
+            if key in (pygame.K_SPACE, pygame.K_r):       # SPACE = primary retry (replaces ENTER)
                 self.retry()
+            elif key == pygame.K_b:
+                self.switch_bank()
             elif key == pygame.K_n and self.manager.is_story:
-                self.start_selected_mode()
+                self._launch_selected_mode()
             elif key == pygame.K_m:
                 self._toggle_all_audio()
             elif key in (pygame.K_ESCAPE, pygame.K_q):
                 self.go_menu()
 
         elif st == self.STATE_CREDITS:
-            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE):
+            if key == pygame.K_SPACE:
+                self.retry()
+            elif key == pygame.K_b:
+                self.switch_bank()
+            elif enter or key == pygame.K_ESCAPE:
                 self.exit_credits()
 
+    def _handle_play_input(self, key: int, uni: str, ctrl: bool):
+        """Shared gameplay input for physical keys AND clicked/tapped keycaps."""
+        m = self.manager
+        if key == pygame.K_ESCAPE:
+            self.set_state(self.STATE_PAUSED)
+        elif key in (pygame.K_F1, pygame.K_F2, pygame.K_F3):
+            m.activate_skill([pygame.K_F1, pygame.K_F2, pygame.K_F3].index(key))
+        elif key == pygame.K_m and ctrl:
+            self._toggle_all_audio()
+        elif key == pygame.K_BACKSPACE:
+            m.register_backspace()
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            if not m.is_boss_wave:
+                valid, word = m.submit_typed_word()
+                if word:
+                    self.keyboard.trigger_word_flash(word, valid)
+        elif m.is_boss_wave:
+            if uni and (uni.isalpha() or uni in (" ", ".")):
+                hit, kw = m.handle_char(uni)
+                if hit and kw:
+                    self.keyboard.trigger_word_flash(kw, True)
+                    self._shake(0.25)
+        elif uni and uni.isalnum():
+            killed, completed = m.handle_char(uni)
+            if killed and completed:
+                self.keyboard.trigger_word_flash(completed, True)
+        self._consume_events()
+
+    def _consume_events(self):
+        for ev in self.manager.pop_events():
+            if ev == "explosion":
+                self._shake(0.3)
+            elif ev == "shield_block":
+                self.mug.ripple_timer = 0.85
+            elif ev == "boss_spawn":
+                self._shake(0.35)
+            elif ev.startswith("mistype:"):
+                self.keyboard.flash_error(ev.split(":", 1)[1])
+
     # ------------------------------------------------------------------
-    # Settings rows: 0-5 categories, then toggles, then Back
+    # Settings rows: 6 categories, 5 keyboard themes, 5 toggles, Back
     # ------------------------------------------------------------------
     SETTINGS_TOGGLES = [
         ("sfx_muted", "Sound Effects", True),
-        ("bgm_muted", "Background Music", True),
-        ("show_metrics", "HUD: Show ACC / WPM", False),
+        ("bgm_muted", "Music (BGM)", True),
+        ("show_metrics", "HUD: ACC / WPM", False),
         ("streak_popups", "HUD: Streak Pop-ups", False),
         ("screen_shake", "HUD: Screen Shake", False),
     ]
 
     def settings_row_keys(self) -> list[str]:
-        return [f"cat:{c}" for c in S.CATEGORIES] + [k for k, _l, _i in self.SETTINGS_TOGGLES] + ["back"]
+        return ([f"cat:{c}" for c in S.CATEGORIES] + [f"theme:{t}" for t in S.KEYBOARD_THEME_ORDER]
+                + [k for k, _l, _i in self.SETTINGS_TOGGLES] + ["back"])
+
+    def settings_layout(self) -> list[tuple[str, pygame.Rect]]:
+        p = self.SETTINGS_PANEL
+        out: list[tuple[str, pygame.Rect]] = []
+        for idx, cat in enumerate(S.CATEGORIES):
+            out.append((f"cat:{cat}", pygame.Rect(p.x + 30 + (idx % 3) * 204, p.y + 82 + (idx // 3) * 52, 192, 46)))
+        for idx, th in enumerate(S.KEYBOARD_THEME_ORDER):
+            out.append((f"theme:{th}", pygame.Rect(p.x + 30 + idx * 122, p.y + 218, 112, 58)))
+        for j, (key, _label, _inv) in enumerate(self.SETTINGS_TOGGLES):
+            out.append((key, pygame.Rect(p.x + 30 + (j % 2) * 306, p.y + 392 + (j // 2) * 44, 294, 38)))
+        out.append(("back", pygame.Rect(p.centerx - 150, p.bottom - 80, 300, 46)))
+        return out
+
+    def set_keyboard_theme(self, theme_key: str):
+        if theme_key in S.KEYBOARD_THEMES:
+            self.settings.set("keyboard_theme", theme_key)
+            self.keyboard.set_theme(theme_key)
+
+    def cycle_keyboard_theme(self):
+        order = S.KEYBOARD_THEME_ORDER
+        cur = self.settings.get("keyboard_theme")
+        self.set_keyboard_theme(order[(order.index(cur) + 1) % len(order)] if cur in order else order[0])
 
     def activate_settings_row(self, idx: int):
         keys = self.settings_row_keys()
@@ -501,8 +662,10 @@ class AntSwarmGame:
             cat = key[4:]
             self.settings.set("category", cat)
             self.manager.set_category(cat)
+        elif key.startswith("theme:"):
+            self.set_keyboard_theme(key[6:])
         elif key == "back":
-            self.state = self.STATE_MENU
+            self.close_settings()
         else:
             val = self.settings.toggle(key)
             if key == "sfx_muted":
@@ -525,6 +688,10 @@ class AntSwarmGame:
         if self.screen_shake_timer > 0:
             self.screen_shake_timer = max(0.0, self.screen_shake_timer - dt)
 
+        # Keycap hover highlight only where keycaps are clickable (gameplay)
+        self.keyboard.set_hover(pygame.mouse.get_pos() if self.state == self.STATE_PLAYING
+                                and pygame.mouse.get_focused() else None)
+
         if self.state in (self.STATE_INTRO, self.STATE_VICTORY):
             self._update_cutscene(dt)
         elif self.state == self.STATE_PLAYING:
@@ -535,27 +702,18 @@ class AntSwarmGame:
     def _update_playing(self, dt: float):
         m = self.manager
         breached, game_over, level_cleared = m.update(dt)
-        for ev in m.pop_events():
-            if ev == "explosion":
-                self._shake(0.3)
-            elif ev == "shield_block":
-                self.mug.ripple_timer = 0.85
-            elif ev == "boss_spawn":
-                self._shake(0.35)
+        self._consume_events()
         if breached:
             self.mug.trigger_breach()
             self._shake(0.45)
         if game_over:
             self.new_record = self.highscores.submit_score(m.category, m.score, m.mode)
-            self.state = self.STATE_GAME_OVER
-        elif level_cleared:
-            if m.is_story:
-                if m.story_complete:
-                    self.start_victory()
-                else:
-                    self.open_shop()
+            self.set_state(self.STATE_GAME_OVER)
+        elif level_cleared and m.is_story:  # Endless never stops: waves roll over silently
+            if m.story_complete:
+                self.start_victory()
             else:
-                self.state = self.STATE_LEVEL_CLEAR
+                self.open_shop()
 
     def _update_cutscene(self, dt: float):
         self.cutscene_timer += dt
@@ -662,7 +820,7 @@ class AntSwarmGame:
         for splat in m.splats:
             splat.draw(self.canvas)
         slowed = m.slow_timer > 0
-        prefix = "" if m.is_boss_wave else m.typed_text
+        prefix = "" if m.is_boss_wave else m.typed_buffer
         for ant in m.ants:
             ant.draw(self.canvas, prefix, slowed=slowed, t=self.time)
         for ex in m.explosions:
@@ -685,7 +843,7 @@ class AntSwarmGame:
 
     def draw_wave_banner(self):
         m = self.manager
-        if m.wave_banner_timer <= 0:
+        if m.wave_banner_timer <= 0 or not m.is_story:  # Endless is seamless: no banners
             return
         if m.is_boss_wave:
             if m.boss_is_final:
@@ -735,9 +893,10 @@ class AntSwarmGame:
     # ------------------------------------------------------------------
     def draw_menu(self):
         self.draw_dim_overlay()
-        panel = pygame.Rect(140, 30, 680, 580)
+        panel = self.MENU_PANEL
         self._panel(panel, S.ACCENT_AMBER)
-        self.menu_buttons.clear()
+        btns = self.layout_buttons()
+        mouse = pygame.mouse.get_pos()
 
         self._text(self.font_hero, "MantCHA", S.INK_DARK, center=(panel.centerx, panel.y + 38))
         self._text(self.font_small, "Type fast. Squish ants. Save the matcha. Survive finals week.",
@@ -746,17 +905,16 @@ class AntSwarmGame:
         cards = [
             ("story", S.MODE_STORY, "STORY MODE", ["20 levels, boss on each", "Boss countdown timer",
                                                    "Coins + Upgrade Shop", "VN intro, ending & credits"]),
-            ("endless", S.MODE_ENDLESS, "ENDLESS MODE", ["Classic infinite survival", "Boss every 5 waves",
-                                                          "Chase score & WPM", "No shop, pure typing"]),
+            ("endless", S.MODE_ENDLESS, "ENDLESS MODE", ["Seamless survival", "Boss every 5 waves",
+                                                          "Chase score & WPM", "No pop-ups, pure flow"]),
         ]
         for i, (btn, mode, title, lines) in enumerate(cards):
-            r = pygame.Rect(panel.x + 30 + i * 318, panel.y + 92, 302, 178)
-            self.menu_buttons[btn] = r
+            r = btns[btn]
             sel = self.selected_mode == mode
-            hov = r.collidepoint(pygame.mouse.get_pos())
-            bg = (236, 246, 226) if sel else ((244, 238, 222) if hov else (238, 230, 212))
+            hov = r.collidepoint(mouse)
+            bg = (236, 246, 226) if sel else ((246, 240, 224) if hov else (238, 230, 212))
             pygame.draw.rect(self.canvas, bg, r, border_radius=12)
-            pygame.draw.rect(self.canvas, S.MATCHA_DEEP if sel else (196, 186, 166), r,
+            pygame.draw.rect(self.canvas, S.MATCHA_DEEP if sel else (S.ACCENT_AMBER if hov else (196, 186, 166)), r,
                              width=4 if sel else 2, border_radius=12)
             self._text(self.font_h2, title, S.MATCHA_DEEP if sel else S.INK_DARK, midleft=(r.x + 20, r.y + 26))
             self._text(self.font_small, f"[{i + 1}]", S.INK_MUTED, midright=(r.right - 14, r.y + 26))
@@ -769,87 +927,73 @@ class AntSwarmGame:
             if sel:
                 self._text(self.font_small, "SELECTED", S.MATCHA_DEEP, midright=(r.right - 14, r.bottom - 14))
 
-        # How-to strip
-        tips = [
-            ("ABC", "Type the word on an ant to squish it. Tanks take 2 words."),
-            ("!!", "Exploders blast nearby ants. Thieves rush in pairs."),
-            ("F1", "F1 Matcha Splash  F2 Espresso Shot  F3 Sugar Shield"),
-            ("0s", "Kill each Boss before its countdown reaches 0.0s!"),
-        ]
-        for i, (icon, tip) in enumerate(tips):
-            y = panel.y + 290 + i * 38
-            kr = pygame.Rect(panel.x + 34, y, 46, 30)
-            pygame.draw.rect(self.canvas, S.KEY_ACTIVE_BEVEL, kr, border_radius=6)
-            pygame.draw.rect(self.canvas, S.KEY_ACTIVE_FACE, kr.inflate(-6, -8), border_radius=5)
-            self._text(self.font_small, icon, S.KEY_TEXT, center=kr.center)
-            self._text(self.font_body, tip, S.INK_DARK, midleft=(kr.right + 14, kr.centery))
-
-        cat = S.CATEGORY_LABELS[self.settings.get("category")]
-        self._text(self.font_small, f"Word bank: {cat}  ·  change categories & audio in Settings",
-                   S.INK_MUTED, center=(panel.centerx, panel.y + 452))
-
-        start = pygame.Rect(panel.x + 70, panel.bottom - 98, 330, 50)
-        sett = pygame.Rect(panel.x + 420, panel.bottom - 98, 190, 50)
-        self.menu_buttons["start"] = start
-        self.menu_buttons["settings"] = sett
-        self._button(start, f"START {('STORY' if self.selected_mode == S.MODE_STORY else 'ENDLESS')} ▶",
+        self._button(btns["start"], f"START {('STORY' if self.selected_mode == S.MODE_STORY else 'ENDLESS')} ▶",
                      S.INPUT_VALID, (72, 198, 106))
-        self._button(sett, "SETTINGS", S.ACCENT_TEAL, (56, 164, 172))
-        self._text(self.font_small, "[←/→] Mode   [ENTER] Start   [S] Settings   [M] Mute",
-                   S.INK_MUTED, center=(panel.centerx, panel.bottom - 26))
+        self._button(btns["howto"], "HOW TO PLAY", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
+        self._button(btns["settings"], "SETTINGS", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
 
     def draw_settings(self):
         self.draw_dim_overlay()
-        panel = pygame.Rect(150, 30, 660, 580)
+        panel = self.SETTINGS_PANEL
         self._panel(panel, S.ACCENT_TEAL)
-        self._text(self.font_hero, "SETTINGS", S.INK_DARK, center=(panel.centerx, panel.y + 36))
-        self.settings_rows = []
+        self._text(self.font_hero, "SETTINGS", S.INK_DARK, center=(panel.centerx, panel.y + 34))
+        rows = self.settings_layout()
         mouse = pygame.mouse.get_pos()
 
-        self._text(self.font_body, "WORD CATEGORIES  (keys 1-6)", S.INK_DARK, topleft=(panel.x + 30, panel.y + 70))
-        btn_w, btn_h = 192, 50
-        for idx, cat in enumerate(S.CATEGORIES):
-            r = pygame.Rect(panel.x + 30 + (idx % 3) * (btn_w + 12), panel.y + 96 + (idx // 3) * (btn_h + 10), btn_w, btn_h)
-            self.settings_rows.append((f"cat:{cat}", r))
-            selected = self.settings.get("category") == cat
-            focus = self.settings_cursor == idx
-            ccol = S.CATEGORY_COLORS[cat]
-            pygame.draw.rect(self.canvas, ccol if selected else (234, 226, 206), r, border_radius=8)
-            border = (40, 36, 32) if selected else (190, 180, 160)
-            pygame.draw.rect(self.canvas, border, r, width=3 if selected else 2, border_radius=8)
-            if focus or r.collidepoint(mouse):
-                pygame.draw.rect(self.canvas, S.ACCENT_AMBER, r.inflate(6, 6), width=2, border_radius=10)
-            name_col = (255, 255, 255) if selected else S.INK_DARK
-            self._text(self.font_small, f"{idx + 1}. {S.CATEGORY_LABELS[cat]}", name_col, center=(r.centerx, r.y + 17))
-            best = self.highscores.get_best(cat)
-            sbest = self.highscores.get_best(cat, S.MODE_STORY)
-            self._text(self.font_small, f"E:{best:05d}  S:{sbest:05d}",
-                       (240, 240, 240) if selected else S.INK_MUTED, center=(r.centerx, r.y + 35))
-
-        self._text(self.font_body, "AUDIO & HUD", S.INK_DARK, topleft=(panel.x + 30, panel.y + 222))
-        for j, (key, label, inverted) in enumerate(self.SETTINGS_TOGGLES):
-            idx = len(S.CATEGORIES) + j
-            r = pygame.Rect(panel.x + 30, panel.y + 248 + j * 44, panel.w - 60, 38)
-            self.settings_rows.append((key, r))
+        self._text(self.font_body, "IT WORD CATEGORY  (keys 1-6)", S.INK_DARK, topleft=(panel.x + 30, panel.y + 60))
+        for idx, (key, r) in enumerate(rows):
             focus = self.settings_cursor == idx
             hov = r.collidepoint(mouse)
-            pygame.draw.rect(self.canvas, (240, 233, 214) if not (focus or hov) else (246, 236, 200), r, border_radius=8)
-            pygame.draw.rect(self.canvas, S.ACCENT_AMBER if focus else (206, 196, 174), r, width=2, border_radius=8)
-            self._text(self.font_body, label, S.INK_DARK, midleft=(r.x + 16, r.centery))
-            on = not self.settings.get(key) if inverted else bool(self.settings.get(key))
-            sw = pygame.Rect(r.right - 86, r.y + 7, 70, 24)
-            pygame.draw.rect(self.canvas, S.INPUT_VALID if on else (170, 160, 150), sw, border_radius=12)
-            knob_x = sw.right - 12 if on else sw.x + 12
-            pygame.draw.circle(self.canvas, (255, 255, 255), (knob_x, sw.centery), 10)
-            self._text(self.font_small, "ON" if on else "OFF", (255, 255, 255),
-                       center=(sw.x + 22 if on else sw.right - 24, sw.centery))
+            if key.startswith("cat:"):
+                cat = key[4:]
+                selected = self.settings.get("category") == cat
+                pygame.draw.rect(self.canvas, S.CATEGORY_COLORS[cat] if selected else
+                                 ((246, 238, 214) if hov else (234, 226, 206)), r, border_radius=8)
+                pygame.draw.rect(self.canvas, (40, 36, 32) if selected else (190, 180, 160), r,
+                                 width=3 if selected else 2, border_radius=8)
+                if focus or hov:
+                    pygame.draw.rect(self.canvas, S.ACCENT_AMBER, r.inflate(6, 6), width=2, border_radius=10)
+                n = S.CATEGORIES.index(cat) + 1
+                col = (255, 255, 255) if selected else S.INK_DARK
+                self._text(self.font_small, f"{n}. {S.CATEGORY_LABELS[cat]}", col, center=(r.centerx, r.y + 15))
+                best, sbest = self.highscores.get_best(cat), self.highscores.get_best(cat, S.MODE_STORY)
+                self._text(self.font_small, f"E:{best:05d}  S:{sbest:05d}",
+                           (240, 240, 240) if selected else S.INK_MUTED, center=(r.centerx, r.y + 32))
+            elif key.startswith("theme:"):
+                th_key = key[6:]
+                th = S.KEYBOARD_THEMES[th_key]
+                selected = self.settings.get("keyboard_theme") == th_key
+                pygame.draw.rect(self.canvas, (246, 238, 214) if hov else (238, 231, 212), r, border_radius=8)
+                sw = pygame.Rect(r.x + 8, r.y + 8, r.w - 16, 22)
+                pygame.draw.rect(self.canvas, th["frame"], sw, border_radius=5)
+                for k in range(5):
+                    kr = pygame.Rect(sw.x + 4 + k * ((sw.w - 8) // 5), sw.y + 4, (sw.w - 8) // 5 - 3, sw.h - 8)
+                    pygame.draw.rect(self.canvas, th["mod"] if k in (0, 4) else th["key"], kr, border_radius=2)
+                self._text(self.font_tiny, th["name"], S.INK_DARK, center=(r.centerx, r.bottom - 13))
+                border = S.MATCHA_DEEP if selected else (S.ACCENT_AMBER if (focus or hov) else (196, 186, 166))
+                pygame.draw.rect(self.canvas, border, r, width=3 if (selected or focus or hov) else 2, border_radius=8)
+            elif key == "back":
+                self._button(r, "SAVE & BACK [ESC]", S.ACCENT_TEAL, (56, 164, 172), selected=focus)
+            else:
+                label, inverted = next((lbl, inv) for k, lbl, inv in self.SETTINGS_TOGGLES if k == key)
+                pygame.draw.rect(self.canvas, (246, 236, 200) if (focus or hov) else (240, 233, 214), r, border_radius=8)
+                pygame.draw.rect(self.canvas, S.ACCENT_AMBER if (focus or hov) else (206, 196, 174), r, width=2, border_radius=8)
+                self._text(self.font_body, label, S.INK_DARK, midleft=(r.x + 12, r.centery))
+                on = not self.settings.get(key) if inverted else bool(self.settings.get(key))
+                sw = pygame.Rect(r.right - 74, r.y + 7, 62, 24)
+                pygame.draw.rect(self.canvas, S.INPUT_VALID if on else (170, 160, 150), sw, border_radius=12)
+                pygame.draw.circle(self.canvas, (255, 255, 255), (sw.right - 12 if on else sw.x + 12, sw.centery), 10)
+                self._text(self.font_small, "ON" if on else "OFF", (255, 255, 255),
+                           center=(sw.x + 20 if on else sw.right - 22, sw.centery))
 
-        back = pygame.Rect(panel.centerx - 130, panel.bottom - 82, 260, 46)
-        self.settings_rows.append(("back", back))
-        self._button(back, "BACK [ESC]", S.ACCENT_TEAL, (56, 164, 172),
-                     selected=self.settings_cursor == len(self.settings_rows) - 1)
-        self._text(self.font_small, "[↑/↓] Move  [ENTER] Toggle/Select  [1-6] Category  — saved to " + S.SETTINGS_FILE,
-                   S.INK_MUTED, center=(panel.centerx, panel.bottom - 20))
+        self._text(self.font_body, "KEYBOARD THEME  ([T] cycles)", S.INK_DARK, topleft=(panel.x + 30, panel.y + 194))
+        # Live mini-preview of the selected theme
+        prev = pygame.Rect(panel.centerx - 170, panel.y + 288, 340, 76)
+        draw_keyboard_preview(self.canvas, prev, self.settings.get("keyboard_theme"), self.time)
+        th = S.KEYBOARD_THEMES[self.settings.get("keyboard_theme")]
+        self._text(self.font_small, "LIVE PREVIEW", S.INK_MUTED, midright=(prev.x - 14, prev.centery - 9))
+        self._text(self.font_small, th["name"], S.MATCHA_DEEP, midright=(prev.x - 14, prev.centery + 9))
+        self._text(self.font_body, "AUDIO & HUD", S.INK_DARK, topleft=(panel.x + 30, panel.y + 370))
 
     # ------------------------------------------------------------------
     # Visual-novel cutscenes
@@ -1083,8 +1227,11 @@ class AntSwarmGame:
             y += heights[kind]
         self.canvas.set_clip(None)
 
-        self.credits_btn = pygame.Rect(S.WIDTH // 2 - 190, S.HEIGHT - 58, 380, 42)
-        self._button(self.credits_btn, "[ENTER / ESC] MAIN MENU", S.INPUT_VALID, (72, 198, 106), font=self.font_body)
+        btns = self.layout_buttons()
+        self._button(btns["retry"], "RETRY ▶ [SPACE]", S.INPUT_VALID, (72, 198, 106), font=self.font_body)
+        bank = S.CATEGORY_LABELS[self.settings.get("category")]
+        self._button(btns["bank"], f"BANK: {bank[:12]} [B]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_small)
+        self._button(btns["menu"], "MAIN MENU [ESC]", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
 
     # ------------------------------------------------------------------
     # Modals
@@ -1092,7 +1239,7 @@ class AntSwarmGame:
     def draw_shop(self):
         m = self.manager
         self.draw_dim_overlay()
-        panel = pygame.Rect(140, 22, 680, 596)
+        panel = self.SHOP_PANEL
         self._panel(panel, S.MATCHA_DEEP)
         self._text(self.font_h2, f"LEVEL {m.wave} CLEARED!  ·  MATCHA SHOP", S.MATCHA_DEEP,
                    center=(panel.centerx, panel.y + 30))
@@ -1105,11 +1252,10 @@ class AntSwarmGame:
         self._text(self.font_body, f"LIVES {m.lives}/{m.max_lives}   SCORE {m.score:06d}", S.INK_MUTED,
                    midright=(panel.right - 30, cy))
 
-        self.shop_rows = []
+        btns = self.layout_buttons()
         mouse = pygame.mouse.get_pos()
         for i, item in enumerate(S.SHOP_ITEMS):
-            r = pygame.Rect(panel.x + 24, panel.y + 92 + i * 64, panel.w - 48, 56)
-            self.shop_rows.append(r)
+            r = btns[f"buy{i}"]
             focus = self.shop_cursor == i
             cost = m.upgrade_cost(item["key"])
             afford = cost is not None and m.coins >= cost
@@ -1133,6 +1279,8 @@ class AntSwarmGame:
             else:
                 label = f"BUY {cost}"
                 col = S.INPUT_VALID if afford else (196, 120, 110)
+            if r.collidepoint(mouse) and cost is not None:
+                col = tuple(min(255, c + 22) for c in col)
             pygame.draw.rect(self.canvas, col, btn, border_radius=8)
             self._text(self.font_body, label, (255, 255, 255), center=btn.center)
 
@@ -1144,45 +1292,17 @@ class AntSwarmGame:
             up = f"UP NEXT: LEVEL {nxt}  ({m.story_quota(nxt)} ants + Giant Boss)"
             up_col = S.INK_MUTED
         self._text(self.font_body, up, up_col, center=(panel.centerx, panel.bottom - 100))
-        self.shop_continue_btn = pygame.Rect(panel.centerx - 170, panel.bottom - 80, 340, 44)
-        self._button(self.shop_continue_btn, "NEXT LEVEL [SPACE] ▶", S.INPUT_VALID, (72, 198, 106),
+        self._button(btns["next"], "NEXT LEVEL [SPACE] ▶", S.INPUT_VALID, (72, 198, 106),
                      selected=self.shop_cursor == len(S.SHOP_ITEMS))
-        self._text(self.font_small, "[1-6] Buy   [↑/↓ + ENTER] Select   [SPACE] Continue   [M] Mute",
+        self._text(self.font_small, "Click/tap or [1-6] to buy · row 1 = Heal/Refill · [SPACE] Next Level · [M] Mute",
                    S.INK_MUTED, center=(panel.centerx, panel.bottom - 20))
-
-    def draw_level_clear_modal(self):
-        m = self.manager
-        self.draw_dim_overlay()
-        panel = pygame.Rect(230, 118, 500, 412)
-        border_col = S.BOSS_CRIMSON if m.is_boss_wave else S.INPUT_VALID
-        self._panel(panel, border_col)
-        heading = f"BOSS WAVE {m.wave} CLEARED!" if m.is_boss_wave else f"WAVE {m.wave} COMPLETE!"
-        self._text(self.font_h2, heading, border_col, center=(panel.centerx, panel.y + 42))
-        nxt = m.wave + 1
-        next_is_boss = nxt % S.BOSS_INTERVAL == 0
-        sub = f"WARNING: BOSS FIGHT AHEAD ON WAVE {nxt}!" if next_is_boss else f"Up Next: Wave {nxt} ({6 + (nxt - 1) * 2} Ants)"
-        self._text(self.font_small, sub, S.BOSS_CRIMSON if next_is_boss else S.INK_MUTED, center=(panel.centerx, panel.y + 72))
-        lines = [
-            f"Current Score  : {m.score:05d}",
-            f"Wave Squished  : {m.wave_squished_this_level} / {m.wave_spawn_limit}",
-            f"Lives Left     : {m.lives} / {m.max_lives}",
-            f"Accuracy       : {m.accuracy_pct:.1f}%",
-            f"Typing Speed   : {m.wpm:.1f} WPM",
-            f"Current Streak : {m.streak} (x{m.streak_multiplier:.1f})",
-        ]
-        for idx, line in enumerate(lines):
-            self._text(self.font_body, line, S.INK_DARK, center=(panel.centerx, panel.y + 108 + idx * 29))
-        self.next_level_btn = pygame.Rect(panel.centerx - 165, panel.bottom - 94, 330, 42)
-        self._button(self.next_level_btn, "NEXT WAVE [ENTER]", S.INPUT_VALID, (72, 198, 106))
-        self._text(self.font_small, "[ENTER] Next  [M] Mute  [R] Restart  [Q] Menu", S.INK_MUTED,
-                   center=(panel.centerx, panel.bottom - 28))
 
     def draw_pause_modal(self):
         m = self.manager
         self.draw_dim_overlay()
-        panel = pygame.Rect(250, 145, 460, 340)
+        panel = self.PAUSE_PANEL
         self._panel(panel, S.ACCENT_TEAL)
-        self._text(self.font_hero, "PAUSED", S.INK_DARK, center=(panel.centerx, panel.y + 44))
+        self._text(self.font_hero, "PAUSED", S.INK_DARK, center=(panel.centerx, panel.y + 40))
         best = self.highscores.get_best(m.category, m.mode)
         where = f"Level {m.wave}/{S.STORY_LEVELS}" if m.is_story else f"Wave {m.wave}"
         lines = [
@@ -1193,15 +1313,21 @@ class AntSwarmGame:
             f"BGM & SFX      : {'MUTED' if self.sound_mgr.muted else 'ON'}",
         ]
         for idx, line in enumerate(lines):
-            self._text(self.font_body, line, S.INK_DARK, center=(panel.centerx, panel.y + 98 + idx * 30))
-        retry = "[R] Retry Level" if m.is_story else "[R] Restart"
-        self._text(self.font_small, f"[ESC] Resume  [M] Mute  {retry}  [Q] Menu", S.INK_MUTED,
-                   center=(panel.centerx, panel.bottom - 30))
+            self._text(self.font_body, line, S.INK_DARK, center=(panel.centerx, panel.y + 88 + idx * 30))
+        b = self.layout_buttons()
+        self._button(b["resume"], "RESUME ▶ [ESC]", S.INPUT_VALID, (72, 198, 106))
+        self._button(b["restart"], "RETRY LEVEL [R]" if m.is_story else "RESTART [R]", S.ACCENT_AMBER,
+                     (236, 172, 66), font=self.font_body)
+        self._button(b["howto"], "HOW TO PLAY [H]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
+        self._button(b["settings"], "SETTINGS [S]", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
+        self._button(b["menu"], "QUIT TO MENU [Q]", (150, 110, 100), (176, 132, 120), font=self.font_body)
+        self._text(self.font_small, "[M] Mute   ·   click / tap any button", S.INK_MUTED,
+                   center=(panel.centerx, panel.bottom - 20))
 
     def draw_game_over_modal(self):
         m = self.manager
         self.draw_dim_overlay()
-        panel = pygame.Rect(220, 112, 520, 420)
+        panel = self.GAMEOVER_PANEL
         self._panel(panel, S.INPUT_INVALID)
         self._text(self.font_hero, "GAME OVER", S.INPUT_INVALID, center=(panel.centerx, panel.y + 40))
         self._text(self.font_small, m.game_over_reason or "", S.INK_MUTED, center=(panel.centerx, panel.y + 72))
@@ -1218,10 +1344,103 @@ class AntSwarmGame:
             f"Words Squished : {m.squished}   Max Streak {m.max_streak}",
         ]
         for idx, line in enumerate(lines):
-            self._text(self.font_body, line, S.INK_DARK, center=(panel.centerx, panel.y + 132 + idx * 32))
-        ctrl = ("[ENTER/R] Retry Level   [N] New Run   [Q] Menu" if m.is_story
-                else "[ENTER/R] Play Again   [Q] Menu")
-        self._text(self.font_small, ctrl, S.INK_MUTED, center=(panel.centerx, panel.bottom - 30))
+            self._text(self.font_body, line, S.INK_DARK, center=(panel.centerx, panel.y + 128 + idx * 30))
+        b = self.layout_buttons()
+        self._button(b["retry"], "RETRY [SPACE]", S.INPUT_VALID, (72, 198, 106), font=self.font_body)
+        self._button(b["bank"], "SWITCH BANK [B]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_small)
+        self._button(b["menu"], "MENU [Q]", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
+        hint = "Story: RETRY restarts this level · [N] New Run · [M] Mute" if m.is_story else "[M] Mute · click / tap any button"
+        self._text(self.font_small, hint, S.INK_MUTED, center=(panel.centerx, panel.bottom - 28))
+
+    def draw_how_to_play(self):
+        self.draw_dim_overlay(190)
+        p = self.HOWTO_PANEL
+        self._panel(p, S.ACCENT_AMBER)
+        first = self.howto_pending_start
+        self._text(self.font_hero, "HOW TO PLAY", S.INK_DARK, center=(p.centerx, p.y + 34))
+        self._text(self.font_small, "Welcome! Quick briefing before your first run." if first
+                   else "Protect the matcha. Type clean. Type fast.", S.INK_MUTED, center=(p.centerx, p.y + 62))
+        lx, rx, colw = p.x + 26, p.x + 444, 394
+
+        def section(x, y, title, lines, h):
+            box = pygame.Rect(x, y, colw, h)
+            pygame.draw.rect(self.canvas, (242, 235, 216), box, border_radius=10)
+            pygame.draw.rect(self.canvas, (206, 196, 174), box, width=2, border_radius=10)
+            self._text(self.font_body, title, S.MATCHA_DEEP, topleft=(x + 12, y + 8))
+            wrapped = wrap_text(self.font_small, " ".join(lines), colw - 24) if lines else []
+            for i, ln in enumerate(wrapped):
+                self._text(self.font_small, ln, S.INK_DARK, topleft=(x + 12, y + 32 + i * 17))
+            return box
+
+        # 1. Type / tap
+        b1 = section(lx, p.y + 82, "1. TYPE OR TAP THE WORDS", [
+            "Each ant carries an IT word. Type it, or tap the keys",
+            "of the on-screen 88-key board. The last letter squishes",
+            "the ant before it reaches the Matcha Mug.",
+        ], 136)
+        pill = pygame.Rect(b1.x + 120, b1.bottom - 34, 120, 24)
+        pygame.draw.rect(self.canvas, (36, 32, 30), pill, border_radius=8)
+        pygame.draw.rect(self.canvas, S.INPUT_VALID, pill, width=2, border_radius=8)
+        typed = self.font_body.render("SUB", True, (118, 242, 148))
+        rest = self.font_body.render("NET", True, (245, 240, 228))
+        tx = pill.centerx - (typed.get_width() + rest.get_width()) // 2
+        self.canvas.blit(typed, (tx, pill.y + 3))
+        self.canvas.blit(rest, (tx + typed.get_width(), pill.y + 3))
+
+        # 2. Mistype
+        b2 = section(lx, p.y + 228, "2. MISTYPE = START OVER", [
+            "A wrong letter wipes the word you were typing back to",
+            "empty and resets your streak. Accuracy first!",
+        ], 118)
+        bad = pygame.Rect(b2.x + 60, b2.bottom - 32, 110, 24)
+        pygame.draw.rect(self.canvas, (36, 32, 30), bad, border_radius=8)
+        pygame.draw.rect(self.canvas, S.INPUT_INVALID, bad, width=2, border_radius=8)
+        self._text(self.font_body, "SUBX", (238, 104, 104), center=bad.center)
+        self._text(self.font_body, "→", S.INK_DARK, center=(bad.right + 22, bad.centery))
+        empty = pygame.Rect(bad.right + 40, bad.y, 110, 24)
+        pygame.draw.rect(self.canvas, (36, 32, 30), empty, border_radius=8)
+        self._text(self.font_small, "(empty)", (190, 186, 176), center=empty.center)
+
+        # 3. Ants
+        b3 = section(lx, p.y + 356, "3. KNOW YOUR ANTS", [], 148)
+        ants = [("worker", "WORKER", "basic"), ("scout", "SCOUT", "fast"),
+                ("tank", "TANK", "2 words"), ("exploder", "EXPLODING", "blasts area")]
+        for i, (arch, name, note) in enumerate(ants):
+            ax = b3.x + 50 + i * 96
+            ant = Ant("X", arch, y_pos=b3.y + 66)
+            ant.x = ax
+            self._draw_cutscene_ant(ant)
+            self._text(self.font_small, name, S.INK_DARK, center=(ax - 4, b3.y + 98))
+            self._text(self.font_small, note, S.INK_MUTED, center=(ax - 4, b3.y + 116))
+
+        # 4. Skills
+        b4 = section(rx, p.y + 82, "4. ACTIVE SKILLS (press or tap F1-F3)", [], 160)
+        for i, sp in enumerate(S.SKILLS):
+            y = b4.y + 36 + i * 40
+            kr = pygame.Rect(b4.x + 12, y, 44, 32)
+            face = tuple(min(255, int(c * 0.55 + 255 * 0.45)) for c in sp["color"])
+            pygame.draw.rect(self.canvas, sp["color"], kr, border_radius=6)
+            pygame.draw.rect(self.canvas, face, kr.inflate(-6, -8).move(0, -1), border_radius=5)
+            self._text(self.font_small, f"F{i + 1}", S.KEY_TEXT, center=kr.center)
+            self._text(self.font_small, f"{sp['name']}  (unlock Lv {sp['unlock']})", S.INK_DARK, topleft=(kr.right + 10, y + 1))
+            self._text(self.font_small, sp["desc"], S.INK_MUTED, topleft=(kr.right + 10, y + 17))
+
+        # 5. Controls
+        b5 = section(rx, p.y + 254, "5. CONTROLS", [], 250)
+        ctrl = [("SPACE", "Retry after Game Over"), ("ESC", "Pause menu"),
+                ("ENTER", "Submit typed word (optional)"), ("BKSP", "Delete one letter"),
+                ("CTRL+M", "Mute (or click the Notepad)"), ("MOUSE", "Click/tap buttons & keys")]
+        for i, (k, desc) in enumerate(ctrl):
+            y = b5.y + 36 + i * 34
+            kr = pygame.Rect(b5.x + 12, y, 72, 26)
+            pygame.draw.rect(self.canvas, S.KEY_ACTIVE_BEVEL, kr, border_radius=5)
+            pygame.draw.rect(self.canvas, S.KEY_ACTIVE_FACE, kr.inflate(-4, -6).move(0, -1), border_radius=4)
+            self._text(self.font_small, k, S.KEY_TEXT, center=kr.center)
+            self._text(self.font_small, desc, S.INK_DARK, midleft=(kr.right + 10, kr.centery))
+
+        close = self.layout_buttons()["close"]
+        self._button(close, "GOT IT! START ▶ [ENTER]" if first else "BACK [ESC]", S.INPUT_VALID, (72, 198, 106),
+                     font=self.font_body)
 
     # ------------------------------------------------------------------
     def draw(self):
@@ -1237,8 +1456,8 @@ class AntSwarmGame:
                 self.draw_menu()
             elif st == self.STATE_SETTINGS:
                 self.draw_settings()
-            elif st == self.STATE_LEVEL_CLEAR:
-                self.draw_level_clear_modal()
+            elif st == self.STATE_HOW_TO_PLAY:
+                self.draw_how_to_play()
             elif st == self.STATE_SHOP:
                 self.draw_shop()
             elif st == self.STATE_PAUSED:

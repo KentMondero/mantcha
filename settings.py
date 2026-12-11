@@ -5,9 +5,10 @@ WIDTH = 960
 HEIGHT = 640
 FPS = 60
 TITLE = "MantCHA"
-CREDITS_AUTHOR = "MantCHA Developer"   # <- put your name / team here for the End Credits
+CREDITS_AUTHOR = "Mondero, Kent Benedict M."   # Developer / Author shown in End Credits
 HIGHSCORE_FILE = "highscore.json"
-SETTINGS_FILE = "mantcha_settings.json"
+SETTINGS_FILE = "settings_config.json"
+LEGACY_SETTINGS_FILE = "mantcha_settings.json"  # migrated on first load
 ASSETS_SFX_DIR = "assets/sfx"
 
 # Gameplay Constants
@@ -80,6 +81,8 @@ DEFAULT_SETTINGS = {
     "show_metrics": True,
     "streak_popups": True,
     "screen_shake": True,
+    "keyboard_theme": "matcha_classic",
+    "has_seen_tutorial": False,
 }
 
 # Six Curated Tech & IT Categories
@@ -234,42 +237,121 @@ ANT_TYPES = {
     },
 }
 
-# Retro Mechanical Keyboard Layout
-KEYBOARD_ROWS = [
-    [
-        ("ESC", pygame.K_ESCAPE, 1.1),
-        ("F1", pygame.K_F1, 1.75), ("F2", pygame.K_F2, 1.75), ("F3", pygame.K_F3, 1.75),
-        ("F4", None, 1.0), ("F5", None, 1.0), ("F6", None, 1.0), ("F7", None, 1.0),
-        ("F8", None, 1.0), ("F9", None, 1.0), ("F10", None, 1.0), ("F11", None, 1.0),
-        ("F12", None, 1.1),
-    ],
-    [
-        ("TAB", pygame.K_TAB, 1.4),
-        ("Q", pygame.K_q, 1.0), ("W", pygame.K_w, 1.0), ("E", pygame.K_e, 1.0),
-        ("R", pygame.K_r, 1.0), ("T", pygame.K_t, 1.0), ("Y", pygame.K_y, 1.0),
-        ("U", pygame.K_u, 1.0), ("I", pygame.K_i, 1.0), ("O", pygame.K_o, 1.0),
-        ("P", pygame.K_p, 1.0),
-        ("BACKSP", pygame.K_BACKSPACE, 1.8),
-    ],
-    [
-        ("CAPS", pygame.K_CAPSLOCK, 1.7),
-        ("A", pygame.K_a, 1.0), ("S", pygame.K_s, 1.0), ("D", pygame.K_d, 1.0),
-        ("F", pygame.K_f, 1.0), ("G", pygame.K_g, 1.0), ("H", pygame.K_h, 1.0),
-        ("J", pygame.K_j, 1.0), ("K", pygame.K_k, 1.0), ("L", pygame.K_l, 1.0),
-        ("ENTER", pygame.K_RETURN, 2.5),
-    ],
-    [
-        ("SHIFT", pygame.K_LSHIFT, 2.2),
-        ("Z", pygame.K_z, 1.0), ("X", pygame.K_x, 1.0), ("C", pygame.K_c, 1.0),
-        ("V", pygame.K_v, 1.0), ("B", pygame.K_b, 1.0), ("N", pygame.K_n, 1.0),
-        ("M", pygame.K_m, 1.0),
-        ("SHIFT", pygame.K_RSHIFT, 2.2),
-    ],
-    [
-        ("CTRL", pygame.K_LCTRL, 1.4),
-        ("ALT", pygame.K_LALT, 1.3),
-        ("SPACE", pygame.K_SPACE, 6.8),
-        ("ALT", pygame.K_RALT, 1.3),
-        ("CTRL", pygame.K_RCTRL, 1.4),
-    ],
-]
+# ----------------------------------------------------------------------
+# 88-Key Tenkeyless (TKL) Mechanical Keyboard
+# Each key: (key_id, label, pygame_code | None, x_units, row, width_units, char)
+#   x_units / width_units sit on an 18.5u grid (15u main block + 0.5u gap + 3u nav cluster)
+#   row 0 = function row, rows 1-5 = main block; `char` = what a click types (None = no text)
+# ----------------------------------------------------------------------
+KB_RECT = (20, 344, 920, 274)
+KB_GRID_UNITS = 18.5
+KB_NAV_X = 15.5
+
+
+def _build_tkl_layout() -> list[tuple]:
+    keys: list[tuple] = []
+
+    def row(r: int, items: list[tuple], x0: float = 0.0):
+        x = x0
+        for item in items:
+            kid, label, code, w = item[:4]
+            ch = item[4] if len(item) > 4 else None
+            if kid is None:  # spacer
+                x += w
+                continue
+            keys.append((kid, label, code, x, r, w, ch))
+            x += w
+
+    # Row 0: ESC + F1-F12 (F1-F3 widened for skill labels) + PRT / SCR / PAU
+    row(0, [
+        ("ESC", "ESC", pygame.K_ESCAPE, 1.0), (None, "", None, 0.25),
+        ("F1", "F1", pygame.K_F1, 1.25), ("F2", "F2", pygame.K_F2, 1.25), ("F3", "F3", pygame.K_F3, 1.25),
+        ("F4", "F4", pygame.K_F4, 1.0), (None, "", None, 0.5),
+        ("F5", "F5", pygame.K_F5, 1.0), ("F6", "F6", pygame.K_F6, 1.0), ("F7", "F7", pygame.K_F7, 1.0),
+        ("F8", "F8", pygame.K_F8, 1.0), (None, "", None, 0.5),
+        ("F9", "F9", pygame.K_F9, 1.0), ("F10", "F10", pygame.K_F10, 1.0), ("F11", "F11", pygame.K_F11, 1.0),
+        ("F12", "F12", pygame.K_F12, 1.0),
+    ])
+    row(0, [("PRT", "PRT", pygame.K_PRINTSCREEN, 1.0), ("SCR", "SCR", pygame.K_SCROLLLOCK, 1.0),
+            ("PAU", "PAU", pygame.K_PAUSE, 1.0)], KB_NAV_X)
+
+    # Row 1: number row + INS / HOME / PGUP
+    nums = [(d, d, getattr(pygame, f"K_{d}"), 1.0, d) for d in "1234567890"]
+    row(1, [("GRAVE", "~", pygame.K_BACKQUOTE, 1.0)] + nums + [
+        ("MINUS", "-", pygame.K_MINUS, 1.0), ("EQUALS", "=", pygame.K_EQUALS, 1.0),
+        ("BKSP", "BKSP", pygame.K_BACKSPACE, 2.0),
+    ])
+    row(1, [("INS", "INS", pygame.K_INSERT, 1.0), ("HOME", "HOME", pygame.K_HOME, 1.0),
+            ("PGUP", "PGUP", pygame.K_PAGEUP, 1.0)], KB_NAV_X)
+
+    def letters(chars):
+        return [(c, c, getattr(pygame, f"K_{c.lower()}"), 1.0, c) for c in chars]
+
+    # Row 2: QWERTY + DEL / END / PGDN
+    row(2, [("TAB", "TAB", pygame.K_TAB, 1.5)] + letters("QWERTYUIOP") + [
+        ("LBRACKET", "[", pygame.K_LEFTBRACKET, 1.0), ("RBRACKET", "]", pygame.K_RIGHTBRACKET, 1.0),
+        ("BACKSLASH", "\\", pygame.K_BACKSLASH, 1.5),
+    ])
+    row(2, [("DEL", "DEL", pygame.K_DELETE, 1.0), ("END", "END", pygame.K_END, 1.0),
+            ("PGDN", "PGDN", pygame.K_PAGEDOWN, 1.0)], KB_NAV_X)
+
+    # Row 3: ASDF
+    row(3, [("CAPS", "CAPS", pygame.K_CAPSLOCK, 1.75)] + letters("ASDFGHJKL") + [
+        ("SEMICOLON", ";", pygame.K_SEMICOLON, 1.0), ("QUOTE", "'", pygame.K_QUOTE, 1.0),
+        ("ENTER", "ENTER", pygame.K_RETURN, 2.25),
+    ])
+
+    # Row 4: ZXCV + arrow UP (inverted-T top)
+    row(4, [("LSHIFT", "SHIFT", pygame.K_LSHIFT, 2.25)] + letters("ZXCVBNM") + [
+        ("COMMA", ",", pygame.K_COMMA, 1.0), ("PERIOD", ".", pygame.K_PERIOD, 1.0, "."),
+        ("SLASH", "/", pygame.K_SLASH, 1.0), ("RSHIFT", "SHIFT", pygame.K_RSHIFT, 2.75),
+    ])
+    row(4, [("UP", "UP", pygame.K_UP, 1.0)], KB_NAV_X + 1.0)
+
+    # Row 5: modifiers + spacebar + LEFT / DOWN / RIGHT
+    row(5, [
+        ("LCTRL", "CTRL", pygame.K_LCTRL, 1.25), ("LWIN", "WIN", pygame.K_LGUI, 1.25),
+        ("LALT", "ALT", pygame.K_LALT, 1.25), ("SPACE", "SPACE", pygame.K_SPACE, 6.0, " "),
+        ("RALT", "ALT", pygame.K_RALT, 1.0), ("FN", "FN", None, 1.0),
+        ("RWIN", "WIN", pygame.K_RGUI, 1.0), ("MENU", "MENU", pygame.K_MENU, 1.0),
+        ("RCTRL", "CTRL", pygame.K_RCTRL, 1.25),
+    ])
+    row(5, [("LEFT", "LEFT", pygame.K_LEFT, 1.0), ("DOWN", "DOWN", pygame.K_DOWN, 1.0),
+            ("RIGHT", "RIGHT", pygame.K_RIGHT, 1.0)], KB_NAV_X)
+    return keys
+
+
+KEYBOARD_TKL = _build_tkl_layout()  # 88 keys
+
+# ----------------------------------------------------------------------
+# Keyboard color themes (frame + keycaps). Amber press / emerald kill / crimson error stay universal.
+# ----------------------------------------------------------------------
+KEYBOARD_THEMES = {
+    "matcha_classic": {
+        "name": "Matcha Classic", "frame": (214, 130, 56), "frame_edge": (150, 84, 30),
+        "key": (245, 238, 220), "key_bevel": (196, 182, 150), "mod": (230, 214, 182), "mod_bevel": (178, 156, 116),
+        "legend": (60, 44, 30),
+    },
+    "matcha_latte": {
+        "name": "Matcha Latte", "frame": (74, 124, 89), "frame_edge": (48, 86, 60),
+        "key": (232, 245, 233), "key_bevel": (164, 196, 168), "mod": (200, 230, 201), "mod_bevel": (130, 172, 134),
+        "legend": (34, 64, 42),
+    },
+    "midnight_carbon": {
+        "name": "Midnight Carbon", "frame": (30, 41, 59), "frame_edge": (15, 23, 42),
+        "key": (51, 65, 85), "key_bevel": (24, 32, 46), "mod": (71, 85, 105), "mod_bevel": (36, 46, 62),
+        "legend": (226, 232, 240),
+    },
+    "retro_cyber": {
+        "name": "Retro Cyber", "frame": (30, 27, 75), "frame_edge": (16, 14, 46),
+        "key": (224, 231, 255), "key_bevel": (150, 156, 210), "mod": (167, 243, 208), "mod_bevel": (92, 178, 140),
+        "legend": (49, 46, 129),
+    },
+    "sakura_desk": {
+        "name": "Sakura Desk", "frame": (190, 24, 93), "frame_edge": (157, 78, 221),
+        "key": (253, 242, 248), "key_bevel": (226, 176, 202), "mod": (251, 207, 232), "mod_bevel": (214, 140, 180),
+        "legend": (131, 24, 67),
+    },
+}
+KEYBOARD_THEME_ORDER = ["matcha_classic", "matcha_latte", "midnight_carbon", "retro_cyber", "sakura_desk"]
+DEFAULT_KEYBOARD_THEME = "matcha_classic"

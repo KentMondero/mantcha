@@ -66,9 +66,12 @@ class HighScoreManager:
 
 
 class SettingsStore:
-    """Persists word category, preferred mode, SFX/BGM mute and HUD toggles in JSON."""
+    """
+    Persists word category, preferred mode, SFX/BGM mute, HUD toggles, keyboard theme and the
+    first-run `has_seen_tutorial` flag in settings_config.json (migrates legacy mantcha_settings.json).
+    """
 
-    BOOL_KEYS = ("sfx_muted", "bgm_muted", "show_metrics", "streak_popups", "screen_shake")
+    BOOL_KEYS = ("sfx_muted", "bgm_muted", "show_metrics", "streak_popups", "screen_shake", "has_seen_tutorial")
 
     def __init__(self, filepath: str = S.SETTINGS_FILE):
         self.filepath = filepath
@@ -76,11 +79,16 @@ class SettingsStore:
         self.load()
 
     def load(self):
-        if not os.path.exists(self.filepath):
-            self.save()
-            return
+        source = self.filepath
+        if not os.path.exists(source):
+            legacy = os.path.join(os.path.dirname(self.filepath), S.LEGACY_SETTINGS_FILE)
+            if os.path.basename(self.filepath) == S.SETTINGS_FILE and os.path.exists(legacy):
+                source = legacy
+            else:
+                self.save()
+                return
         try:
-            with open(self.filepath, "r", encoding="utf-8") as f:
+            with open(source, "r", encoding="utf-8") as f:
                 raw = json.load(f)
         except (OSError, ValueError, TypeError):
             self.data = dict(S.DEFAULT_SETTINGS)
@@ -91,9 +99,13 @@ class SettingsStore:
             self.data["category"] = raw["category"]
         if raw.get("mode") in (S.MODE_STORY, S.MODE_ENDLESS):
             self.data["mode"] = raw["mode"]
+        if raw.get("keyboard_theme") in S.KEYBOARD_THEMES:
+            self.data["keyboard_theme"] = raw["keyboard_theme"]
         for key in self.BOOL_KEYS:
             if isinstance(raw.get(key), bool):
                 self.data[key] = raw[key]
+        if source != self.filepath:
+            self.save()  # migrate legacy file
 
     def save(self):
         try:
@@ -234,7 +246,7 @@ class GameManager:
         self.valid_chars_submitted = 0
         self.elapsed_play_time = 0.0
 
-        self.typed_text = ""
+        self.typed_buffer = ""
         self.ants: list[Ant] = []
         self.splats: list[SplatEffect] = []
         self.explosions: list[ExplosionEffect] = []
@@ -319,11 +331,20 @@ class GameManager:
         minutes = self.elapsed_play_time / 60.0
         return (self.valid_chars_submitted / 5.0) / minutes
 
+    # Legacy name kept for older code/tests
+    @property
+    def typed_text(self) -> str:
+        return self.typed_buffer
+
+    @typed_text.setter
+    def typed_text(self, value: str):
+        self.typed_buffer = value
+
     def set_category(self, category: str):
         if category not in S.CATEGORIES:
             return
         self.category = category
-        self.typed_text = ""
+        self.typed_buffer = ""
 
     def cycle_category(self):
         idx = S.CATEGORIES.index(self.category)
@@ -345,11 +366,13 @@ class GameManager:
             return 1.0 + (self.wave - 1) * 0.06
         return 1.0 + (self.wave - 1) * 0.08
 
-    def _setup_wave(self, wave_num: int):
+    def _setup_wave(self, wave_num: int, keep_ants: bool = False):
         self.wave = wave_num
-        self.wave_banner_timer = 1.8
-        self.typed_text = ""
-        self.ants.clear()
+        # Endless is seamless: no center-screen wave banners at all
+        self.wave_banner_timer = 1.8 if self.is_story else 0.0
+        if not keep_ants:
+            self.typed_buffer = ""
+            self.ants.clear()
         self.wave_cleared_count = 0
         self.wave_squished_this_level = 0
         self.level_just_cleared = False
@@ -368,6 +391,10 @@ class GameManager:
 
         self.wave_spawned_count = 0
         self.spawn_timer = 1.4
+        if keep_ants and self.ants:
+            # Continuous Endless flow: next wave keeps marching in on the regular spawn clock
+            self.spawn_timer = min(self.spawn_timer, 0.9)
+            return
         self.spawn_ant(start_x=60)
         if self.wave_spawned_count < self.wave_spawn_limit:
             self.spawn_ant(start_x=-45)
@@ -402,7 +429,7 @@ class GameManager:
         self.boss_sentence_ends = ends
         self.boss_defeated = False
         self.boss_is_final = self.is_story and self.wave >= S.STORY_LEVELS
-        self.typed_text = ""
+        self.typed_buffer = ""
 
         if not self.is_story:
             self.wave_spawn_limit = 1
@@ -425,7 +452,7 @@ class GameManager:
         self.boss_timer_max = self.compute_boss_time_limit()
         self.boss_timer = self.boss_timer_max
         self._last_tick_second = -1
-        self.wave_banner_timer = 2.2
+        self.wave_banner_timer = 2.2 if self.is_story else 0.0
         self.sound_mgr.play("boss")
         self.events.append("boss_spawn")
 
@@ -491,35 +518,42 @@ class GameManager:
     # Typing input
     # ------------------------------------------------------------------
     def handle_character_input(self, char: str) -> tuple[bool, str]:
+        """
+        Live prefix lock-on. A correct letter extends typed_buffer (auto-squish on completion).
+        STRICT MISTYPE: any letter that does not continue a valid prefix wipes typed_buffer back to "",
+        resets the streak, plays the invalid thud and emits a crimson key-flash event.
+        """
         if self.is_boss_wave:
             return self._handle_boss_char(char)
 
         ch = char.upper()
-        candidate = self.typed_text + ch
+        candidate = self.typed_buffer + ch
         self.total_keystrokes += 1
 
         matching_ants = [a for a in self.ants if a.target_word.startswith(candidate)]
         if matching_ants:
             self.accurate_keystrokes += 1
-            self.typed_text = candidate
+            self.typed_buffer = candidate
             self.sound_mgr.play_keystroke()
             exact = [a for a in matching_ants if a.target_word == candidate]
             if exact:
                 return self._resolve_word_hit(candidate, exact)
             return False, ""
 
-        single_matches = [a for a in self.ants if a.target_word.startswith(ch)]
-        if single_matches and not self.typed_text:
-            self.accurate_keystrokes += 1
-            self.typed_text = ch
-            self.sound_mgr.play_keystroke()
-            exact = [a for a in single_matches if a.target_word == ch]
-            if exact:
-                return self._resolve_word_hit(ch, exact)
-            return False, ""
-
-        self.sound_mgr.play("invalid")
+        self._punish_mistype(candidate)
         return False, ""
+
+    # Spec name
+    handle_char = handle_character_input
+
+    def _punish_mistype(self, wrong_sequence: str):
+        had_prefix = len(wrong_sequence) > 1
+        self.typed_buffer = ""
+        self.streak = 0
+        self.sound_mgr.play("invalid")
+        self.events.append("mistype:" + wrong_sequence)
+        if had_prefix:
+            self.set_feedback(f"MISTYPE! '{wrong_sequence}' - word reset, streak lost", S.INPUT_INVALID, 0.9)
 
     def _handle_boss_char(self, char: str) -> tuple[bool, str]:
         if not self.boss_ant or self.boss_typed_index >= len(self.boss_text):
@@ -547,6 +581,7 @@ class GameManager:
         self.boss_error_timer = 0.22
         self.streak = 0
         self.sound_mgr.play("invalid")
+        self.events.append("mistype:" + char)
         return False, ""
 
     def _damage_boss(self, keyword: str) -> tuple[bool, str]:
@@ -603,20 +638,20 @@ class GameManager:
                 self.boss_typed_index -= 1
                 self.sound_mgr.play("backspace")
             return
-        if self.typed_text:
-            self.typed_text = self.typed_text[:-1]
+        if self.typed_buffer:
+            self.typed_buffer = self.typed_buffer[:-1]
             self.sound_mgr.play("backspace")
 
     def submit_typed_word(self) -> tuple[bool, str]:
         if self.is_boss_wave:
             return False, ""
-        word = self.typed_text.strip().upper()
+        word = self.typed_buffer.strip().upper()
         if not word:
             return False, ""
         exact = [a for a in self.ants if a.target_word == word]
         if exact:
             return self._resolve_word_hit(word, exact)
-        self.typed_text = ""
+        self.typed_buffer = ""
         self.streak = 0
         self.sound_mgr.play("invalid")
         self.set_feedback(f"Incomplete/Invalid '{word}'", S.INPUT_INVALID, 0.95)
@@ -656,11 +691,11 @@ class GameManager:
         self.splats.append(SplatEffect(ant.x, ant.y, earned, col))
 
     def _clear_stale_prefix(self):
-        if self.typed_text and not any(a.target_word.startswith(self.typed_text) for a in self.ants):
-            self.typed_text = ""
+        if self.typed_buffer and not any(a.target_word.startswith(self.typed_buffer) for a in self.ants):
+            self.typed_buffer = ""
 
     def _resolve_word_hit(self, word: str, matching_ants: list[Ant]) -> tuple[bool, str]:
-        self.typed_text = ""
+        self.typed_buffer = ""
         self._bump_streak()
         self.valid_chars_submitted += len(word)
         mult = self.streak_multiplier
@@ -1018,10 +1053,28 @@ class GameManager:
                 self._start_boss_phase()
             elif self.is_boss_wave and self.boss_defeated and not self.level_just_cleared:
                 return mug_breached, False, self._finish_level()
-        elif quota_done and not self.level_just_cleared:
-            return mug_breached, False, self._finish_level()
+        else:
+            self._update_endless_waves()
 
         return mug_breached, False, False
+
+    def _update_endless_waves(self):
+        """Seamless Endless: waves roll over silently; HUD wave number is the only signal."""
+        if self.is_boss_wave:
+            if not self.ants:  # boss defeated or breached
+                self._advance_endless_wave(keep_ants=False)
+            return
+        if self.wave_spawned_count < self.wave_spawn_limit:
+            return
+        next_is_boss = (self.wave + 1) % S.BOSS_INTERVAL == 0
+        if not next_is_boss:
+            self._advance_endless_wave(keep_ants=True)
+        elif not self.ants:  # bosses arrive on a clean desk
+            self._advance_endless_wave(keep_ants=False)
+
+    def _advance_endless_wave(self, keep_ants: bool):
+        self.levels_cleared += 1
+        self._setup_wave(self.wave + 1, keep_ants=keep_ants)
 
     def _finish_level(self) -> bool:
         self.level_just_cleared = True

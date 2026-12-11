@@ -221,18 +221,18 @@ class TestEndlessGameManager(ManagerTestBase):
         self.assertEqual(self.gm.lives, 0)
         self.assertEqual(self.gm.streak, 0)
 
-    def test_wave_spawn_limit_and_level_clear(self):
+    def test_wave_spawn_limit_and_seamless_rollover(self):
         self.assertEqual(self.gm.wave_spawn_limit, 6)
         self.assertEqual(self.gm.wave_spawned_count, 2)
+        survivor = self.gm.ants[0]
         self.gm.wave_spawned_count = self.gm.wave_spawn_limit
-        self.gm.ants.clear()
         breached, game_over, level_cleared = self.gm.update(0.016)
         self.assertFalse(breached or game_over)
-        self.assertTrue(level_cleared)
-        self.gm.advance_to_next_wave()
+        self.assertFalse(level_cleared, "Endless never pauses for a level-clear screen")
         self.assertEqual(self.gm.wave, 2)
         self.assertEqual(self.gm.wave_spawn_limit, 8)
-        self.assertFalse(self.gm.level_just_cleared)
+        self.assertIn(survivor, self.gm.ants, "ants keep marching across the wave boundary")
+        self.assertEqual(self.gm.wave_banner_timer, 0.0, "no center-screen wave banner in Endless")
 
     def test_endless_boss_every_fifth_wave(self):
         self.gm._setup_wave(S.BOSS_INTERVAL)
@@ -244,7 +244,9 @@ class TestEndlessGameManager(ManagerTestBase):
         self.assertFalse(boss.alive)
         _, game_over, level_cleared = self.gm.update(0.016)
         self.assertFalse(game_over)
-        self.assertTrue(level_cleared)
+        self.assertFalse(level_cleared)
+        self.assertEqual(self.gm.wave, S.BOSS_INTERVAL + 1)
+        self.assertFalse(self.gm.is_boss_wave)
 
     def test_endless_boss_timer_expiry_costs_two_lives(self):
         self.gm._setup_wave(S.BOSS_INTERVAL)
@@ -598,6 +600,7 @@ class TestGameStateFlow(unittest.TestCase):
             settings_path=os.path.join(self.tmpdir.name, "settings.json"),
             highscore_path=os.path.join(self.tmpdir.name, "highscore.json"),
         )
+        self.game.settings.set("has_seen_tutorial", True)  # first-run tutorial has its own tests
         self.G = AntSwarmGame
 
     def tearDown(self):
@@ -661,16 +664,18 @@ class TestGameStateFlow(unittest.TestCase):
         self.key(pygame.K_ESCAPE)
         self.assertEqual(g.state, self.G.STATE_CREDITS)
 
-    def test_endless_mode_skips_intro_and_uses_level_clear(self):
+    def test_endless_mode_skips_intro_and_never_interrupts(self):
         g = self.game
         g.set_mode(S.MODE_ENDLESS)
         self.key(pygame.K_RETURN)
         self.assertEqual(g.state, self.G.STATE_PLAYING)
         self.assertFalse(g.manager.is_story)
-        g.manager.ants.clear()
-        g.manager.wave_spawned_count = g.manager.wave_spawn_limit
-        g.update(0.016)
-        self.assertEqual(g.state, self.G.STATE_LEVEL_CLEAR)
+        for _ in range(3):
+            g.manager.wave_spawned_count = g.manager.wave_spawn_limit
+            g.update(0.016)
+            self.assertEqual(g.state, self.G.STATE_PLAYING)
+        self.assertEqual(g.manager.wave, 4)
+        self.assertFalse(hasattr(self.G, "STATE_LEVEL_CLEAR"))
 
     def test_boss_timer_expiry_goes_to_game_over(self):
         g = self.game
@@ -735,8 +740,12 @@ class TestGameStateFlow(unittest.TestCase):
     def test_every_state_draws(self):
         g = self.game
         for st in (self.G.STATE_MENU, self.G.STATE_SETTINGS, self.G.STATE_PAUSED,
-                   self.G.STATE_GAME_OVER, self.G.STATE_LEVEL_CLEAR, self.G.STATE_SHOP):
+                   self.G.STATE_GAME_OVER, self.G.STATE_HOW_TO_PLAY, self.G.STATE_SHOP, self.G.STATE_CREDITS):
             g.state = st
+            g.draw()
+        for th in S.KEYBOARD_THEME_ORDER:
+            g.set_keyboard_theme(th)
+            g.state = self.G.STATE_SETTINGS
             g.draw()
         g.manager.streak_popup_text, g.manager.streak_popup_timer = "10 STREAK! ON FIRE!", 1.0
         g.state = self.G.STATE_PLAYING
@@ -744,6 +753,397 @@ class TestGameStateFlow(unittest.TestCase):
         g.start_intro()
         g.update(0.5)
         g.draw()
+
+
+# ======================================================================
+# UI/UX update: mistype reset, 88-key TKL, input isolation, themes,
+# first-run tutorial, clickable buttons, SPACE retry, seamless Endless
+# ======================================================================
+class TestMistypePunishment(ManagerTestBase):
+    def test_wrong_letter_mid_word_clears_buffer_and_streak(self):
+        self.gm.ants = [make_ant("SUBNET", "worker", 200, 250), make_ant("ROUTER", "worker", 300, 280)]
+        self.gm.streak = 7
+        self.gm.handle_char("S")
+        self.gm.handle_char("U")
+        self.assertEqual(self.gm.typed_buffer, "SU")
+        killed, _ = self.gm.handle_char("X")
+        self.assertFalse(killed)
+        self.assertEqual(self.gm.typed_buffer, "")
+        self.assertEqual(self.gm.streak, 0)
+        self.sound_mgr.play.assert_any_call("invalid")
+        self.assertIn("mistype:SUX", self.gm.pop_events())
+        # The wrong letter is discarded: player must restart from the first letter
+        self.gm.handle_char("B")
+        self.assertEqual(self.gm.typed_buffer, "")
+        self.gm.handle_char("S")
+        self.assertEqual(self.gm.typed_buffer, "S")
+
+    def test_valid_switch_to_other_word_is_not_a_mistype(self):
+        # "R" after "S" is wrong for SUBNET, and the buffer must reset even if ROUTER starts with R
+        self.gm.ants = [make_ant("SUBNET", "worker", 200, 250), make_ant("ROUTER", "worker", 300, 280)]
+        self.gm.handle_char("S")
+        self.gm.handle_char("R")
+        self.assertEqual(self.gm.typed_buffer, "")
+
+    def test_accuracy_counts_mistype(self):
+        self.gm.ants = [make_ant("DNS", "worker", 200, 250)]
+        self.gm.handle_char("D")
+        self.gm.handle_char("Q")
+        self.assertEqual(self.gm.total_keystrokes, 2)
+        self.assertEqual(self.gm.accurate_keystrokes, 1)
+
+    def test_typed_text_alias_still_works(self):
+        self.gm.typed_text = "AB"
+        self.assertEqual(self.gm.typed_buffer, "AB")
+
+
+class TestTKLKeyboard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.font.init()
+
+    def setUp(self):
+        from entities import MechanicalKeyboard
+        self.kb = MechanicalKeyboard()
+
+    def test_has_88_unique_keys(self):
+        self.assertEqual(len(S.KEYBOARD_TKL), 88)
+        self.assertEqual(len(self.kb.keys), 88)
+        self.assertEqual(len(self.kb.key_by_id), 88)
+
+    def test_all_clusters_present(self):
+        ids = set(self.kb.key_by_id)
+        function = {"ESC", "PRT", "SCR", "PAU"} | {f"F{i}" for i in range(1, 13)}
+        number = {"GRAVE", "MINUS", "EQUALS", "BKSP"} | set("1234567890")
+        alpha = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ") | {"TAB", "CAPS", "ENTER", "LSHIFT", "RSHIFT", "SPACE",
+                                                     "LCTRL", "RCTRL", "LALT", "RALT", "LWIN", "RWIN", "FN", "MENU"}
+        nav = {"INS", "HOME", "PGUP", "DEL", "END", "PGDN"}
+        arrows = {"UP", "LEFT", "DOWN", "RIGHT"}
+        for group in (function, number, alpha, nav, arrows):
+            self.assertTrue(group <= ids, group - ids)
+
+    def test_geometry_fits_desk_and_inverted_t(self):
+        screen = pygame.Rect(0, 0, S.WIDTH, S.HEIGHT)
+        rects = [k["rect"] for k in self.kb.keys]
+        for r in rects:
+            self.assertTrue(self.kb.chassis_rect.contains(r))
+            self.assertTrue(screen.contains(r))
+        self.assertEqual(self.kb.chassis_rect.top, 344)
+        self.assertEqual(self.kb.chassis_rect.bottom, 618)
+        for i, a in enumerate(rects):
+            for b in rects[i + 1:]:
+                self.assertFalse(a.colliderect(b), "keycaps overlap")
+        up, down = self.kb.key_by_id["UP"]["rect"], self.kb.key_by_id["DOWN"]["rect"]
+        left, right = self.kb.key_by_id["LEFT"]["rect"], self.kb.key_by_id["RIGHT"]["rect"]
+        self.assertEqual(up.centerx, down.centerx)
+        self.assertLess(up.bottom, down.top)
+        self.assertLess(left.right, down.left)
+        self.assertLess(down.right, right.left)
+
+    def test_key_at_hit_test(self):
+        a = self.kb.key_by_id["A"]
+        self.assertEqual(self.kb.key_at(a["rect"].center)["id"], "A")
+        self.assertIsNone(self.kb.key_at((5, 5)))
+
+    def test_reset_clears_all_timers(self):
+        self.kb.trigger_key_code(pygame.K_a)
+        self.kb.flash_error("XYZ")
+        self.assertTrue(self.kb.key_timers)
+        self.kb.reset()
+        self.assertEqual(self.kb.key_timers, {})
+        self.assertEqual(self.kb.key_modes, {})
+
+
+class UIFlowBase(unittest.TestCase):
+    first_run = False
+
+    def setUp(self):
+        from main import AntSwarmGame
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.snd = MagicMock()
+        self.settings_path = os.path.join(self.tmpdir.name, "settings_config.json")
+        self.hs_path = os.path.join(self.tmpdir.name, "highscore.json")
+        self.G = AntSwarmGame
+        self.game = self.new_game()
+        if not self.first_run:
+            self.game.settings.set("has_seen_tutorial", True)
+
+    def new_game(self):
+        return self.G(sound_mgr=self.snd, settings_path=self.settings_path, highscore_path=self.hs_path)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def key(self, k, uni=""):
+        self.game.handle_key(pygame.event.Event(pygame.KEYDOWN, key=k, unicode=uni, mod=0))
+
+    def click(self, name):
+        rect = self.game.layout_buttons()[name]
+        self.game.handle_click(rect.center)
+
+    def click_key(self, key_id):
+        self.game.handle_click(self.game.keyboard.key_by_id[key_id]["rect"].center)
+
+    def play_endless(self):
+        self.game.set_mode(S.MODE_ENDLESS)
+        self.game.start_selected_mode()
+        self.assertEqual(self.game.state, self.G.STATE_PLAYING)
+
+
+class TestClickToType(UIFlowBase):
+    def test_clicking_keycaps_types_and_squishes(self):
+        self.play_endless()
+        m = self.game.manager
+        m.ants = [make_ant("DNS", "worker", 300, 250)]
+        self.click_key("D")
+        self.assertEqual(m.typed_buffer, "D")
+        self.assertIn("D", self.game.keyboard.key_timers, "keycap depression animation")
+        self.click_key("N")
+        self.click_key("S")
+        self.assertEqual(m.ants, [])
+        self.assertEqual(m.squished, 1)
+        self.snd.play.assert_any_call("squish")
+
+    def test_clicking_digits_bksp_enter_and_skills(self):
+        self.play_endless()
+        m = self.game.manager
+        m.wave = 5
+        m.ants = [make_ant("IPV4", "worker", 300, 250)]
+        for k in ("I", "P", "V"):
+            self.click_key(k)
+        self.click_key("BKSP")
+        self.assertEqual(m.typed_buffer, "IP")
+        self.click_key("V")
+        self.click_key("4")
+        self.assertEqual(m.ants, [])
+        m.ants = [make_ant("NAT", "worker", 300, 250)]
+        self.click_key("N")
+        self.click_key("ENTER")  # incomplete submit -> invalid, buffer cleared
+        self.assertEqual(m.typed_buffer, "")
+        self.click_key("F1")
+        self.assertGreater(m.slow_timer, 0)
+        self.click_key("F3")
+        self.assertGreater(m.shield_timer, 0)
+
+    def test_clicking_space_and_period_in_boss_paragraph(self):
+        self.play_endless()
+        m = self.game.manager
+        m._setup_wave(S.BOSS_INTERVAL)
+        for ch in m.boss_text[:12]:
+            kid = {" ": "SPACE", ".": "PERIOD"}.get(ch, ch.upper())
+            self.click_key(kid)
+        self.assertEqual(m.boss_typed_index, 12)
+
+    def test_clicking_keys_outside_play_does_nothing(self):
+        self.game.handle_click(self.game.keyboard.key_by_id["A"]["rect"].center)
+        self.assertEqual(self.game.keyboard.key_timers, {})
+
+
+class TestKeyboardInputIsolation(UIFlowBase):
+    def test_physical_keys_do_not_animate_outside_play(self):
+        g = self.game
+        for st in (self.G.STATE_MENU, self.G.STATE_SETTINGS, self.G.STATE_HOW_TO_PLAY, self.G.STATE_PAUSED,
+                   self.G.STATE_SHOP, self.G.STATE_GAME_OVER, self.G.STATE_VICTORY):
+            g.state = st
+            if st == self.G.STATE_VICTORY:
+                g._begin_cutscene("victory", self.G.VICTORY_BEATS)
+                g.keyboard.reset()
+            self.key(pygame.K_z, "z")  # harmless key in every state
+            self.assertEqual(g.keyboard.key_timers, {}, st)
+
+    def test_play_animates_and_transitions_clear_timers(self):
+        self.play_endless()
+        g = self.game
+        self.key(pygame.K_z, "z")
+        self.assertIn("Z", g.keyboard.key_timers)
+        self.key(pygame.K_ESCAPE)
+        self.assertEqual(g.state, self.G.STATE_PAUSED)
+        self.assertEqual(g.keyboard.key_timers, {})
+        g.keyboard.press_id("Q")  # stray timer while paused
+        self.click("resume")
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        self.assertEqual(g.keyboard.key_timers, {}, "keyboard neutral when gameplay begins")
+
+    def test_mistype_flashes_crimson(self):
+        self.play_endless()
+        m = self.game.manager
+        m.ants = [make_ant("SUBNET", "worker", 300, 250)]
+        self.key(pygame.K_s, "s")
+        self.key(pygame.K_x, "x")
+        self.assertEqual(m.typed_buffer, "")
+        self.assertEqual(self.game.keyboard.key_modes.get("X"), "invalid")
+        self.assertEqual(self.game.keyboard.key_modes.get("S"), "invalid")
+
+
+class TestFirstRunTutorial(UIFlowBase):
+    first_run = True
+
+    def test_first_start_shows_tutorial_once_and_persists(self):
+        g = self.game
+        self.assertFalse(g.settings.get("has_seen_tutorial"))
+        g.set_mode(S.MODE_STORY)
+        self.click("start")
+        self.assertEqual(g.state, self.G.STATE_HOW_TO_PLAY)
+        self.click("close")
+        self.assertEqual(g.state, self.G.STATE_INTRO, "launches the run after the tutorial")
+        self.assertTrue(g.settings.get("has_seen_tutorial"))
+        g.go_menu()
+        g.start_selected_mode()
+        self.assertEqual(g.state, self.G.STATE_INTRO, "not shown twice")
+        # New session reads the flag from disk
+        self.game = self.new_game()
+        self.assertTrue(self.game.settings.get("has_seen_tutorial"))
+        self.game.set_mode(S.MODE_ENDLESS)
+        self.game.start_selected_mode()
+        self.assertEqual(self.game.state, self.G.STATE_PLAYING)
+
+    def test_how_to_play_buttons_on_menu_and_pause(self):
+        g = self.game
+        self.click("howto")
+        self.assertEqual(g.state, self.G.STATE_HOW_TO_PLAY)
+        self.key(pygame.K_ESCAPE)
+        self.assertEqual(g.state, self.G.STATE_MENU)
+        g.settings.set("has_seen_tutorial", True)
+        g.set_mode(S.MODE_ENDLESS)
+        g.start_selected_mode()
+        self.key(pygame.K_ESCAPE)
+        self.click("howto")
+        self.assertEqual(g.state, self.G.STATE_HOW_TO_PLAY)
+        self.click("close")
+        self.assertEqual(g.state, self.G.STATE_PAUSED)
+
+
+class TestKeyboardThemes(UIFlowBase):
+    def test_five_themes_with_spec_colors(self):
+        self.assertEqual(len(S.KEYBOARD_THEME_ORDER), 5)
+        self.assertEqual(S.KEYBOARD_THEMES["matcha_classic"]["frame"], (0xD6, 0x82, 0x38))
+        self.assertEqual(S.KEYBOARD_THEMES["matcha_classic"]["key"], (0xF5, 0xEE, 0xDC))
+        self.assertEqual(S.KEYBOARD_THEMES["midnight_carbon"]["frame"], (0x1E, 0x29, 0x3B))
+        self.assertEqual(S.KEYBOARD_THEMES["retro_cyber"]["key"], (0xE0, 0xE7, 0xFF))
+
+    def test_theme_click_applies_and_persists(self):
+        g = self.game
+        self.click("settings")
+        self.assertEqual(g.state, self.G.STATE_SETTINGS)
+        self.click("theme:retro_cyber")
+        self.assertEqual(g.keyboard.theme_key, "retro_cyber")
+        self.click("back")
+        self.assertEqual(g.state, self.G.STATE_MENU)
+        again = SettingsStore(self.settings_path)
+        self.assertEqual(again.get("keyboard_theme"), "retro_cyber")
+        self.assertEqual(self.new_game().keyboard.theme_key, "retro_cyber")
+
+    def test_invalid_theme_falls_back(self):
+        with open(self.settings_path, "w", encoding="utf-8") as f:
+            f.write('{"keyboard_theme": "neon_pink"}')
+        self.assertEqual(SettingsStore(self.settings_path).get("keyboard_theme"), S.DEFAULT_KEYBOARD_THEME)
+
+    def test_legacy_settings_file_migrates(self):
+        fresh_dir = os.path.join(self.tmpdir.name, "legacy_case")
+        os.makedirs(fresh_dir)
+        legacy = os.path.join(fresh_dir, S.LEGACY_SETTINGS_FILE)
+        with open(legacy, "w", encoding="utf-8") as f:
+            f.write('{"category": "DATABASE"}')
+        st = SettingsStore(os.path.join(fresh_dir, S.SETTINGS_FILE))
+        self.assertEqual(st.get("category"), "DATABASE")
+        self.assertTrue(os.path.exists(os.path.join(fresh_dir, S.SETTINGS_FILE)))
+
+
+class TestClickableScreens(UIFlowBase):
+    def test_menu_buttons(self):
+        g = self.game
+        self.click("endless")
+        self.assertEqual(g.selected_mode, S.MODE_ENDLESS)
+        self.click("story")
+        self.assertEqual(g.selected_mode, S.MODE_STORY)
+        self.click("settings")
+        self.assertEqual(g.state, self.G.STATE_SETTINGS)
+        self.click("cat:DATABASE")
+        self.assertEqual(g.settings.get("category"), "DATABASE")
+        self.click("sfx_muted")
+        self.snd.set_sfx_muted.assert_called_with(True)
+        self.click("back")
+        self.click("start")
+        self.assertEqual(g.state, self.G.STATE_INTRO)
+
+    def test_pause_buttons(self):
+        self.play_endless()
+        g = self.game
+        self.key(pygame.K_ESCAPE)
+        self.click("settings")
+        self.assertEqual(g.state, self.G.STATE_SETTINGS)
+        self.click("back")
+        self.assertEqual(g.state, self.G.STATE_PAUSED, "settings returns to pause")
+        self.click("restart")
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        self.key(pygame.K_ESCAPE)
+        self.click("menu")
+        self.assertEqual(g.state, self.G.STATE_MENU)
+
+    def test_shop_buttons(self):
+        g = self.game
+        g.set_mode(S.MODE_STORY)
+        g._launch_selected_mode()
+        g.skip_cutscene()
+        m = g.manager
+        m.coins, m.lives = 100, 3
+        g.open_shop()
+        self.click("buy0")  # Heal / Refill
+        self.assertEqual(m.lives, 4)
+        self.click("buy4")  # Boss Timer Boost
+        self.assertEqual(m.upgrade_tier("boss_time"), 1)
+        self.click("next")
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        self.assertEqual(m.wave, 2)
+
+    def test_game_over_space_retry_bank_and_menu(self):
+        self.play_endless()
+        g = self.game
+        g.manager.lives = 0
+        g.update(0.016)
+        self.assertEqual(g.state, self.G.STATE_GAME_OVER)
+        self.key(pygame.K_RETURN)
+        self.assertEqual(g.state, self.G.STATE_GAME_OVER, "ENTER no longer retries")
+        self.key(pygame.K_SPACE)
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        g.manager.lives = 0
+        g.update(0.016)
+        before = g.settings.get("category")
+        self.click("bank")
+        self.assertNotEqual(g.settings.get("category"), before)
+        self.assertEqual(g.manager.category, g.settings.get("category"))
+        self.click("retry")
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        g.manager.lives = 0
+        g.update(0.016)
+        self.click("menu")
+        self.assertEqual(g.state, self.G.STATE_MENU)
+
+    def test_credits_space_retries_and_buttons(self):
+        g = self.game
+        g.set_mode(S.MODE_STORY)
+        g._launch_selected_mode()
+        g.skip_cutscene()
+        g.start_victory()
+        self.key(pygame.K_ESCAPE)
+        self.assertEqual(g.state, self.G.STATE_CREDITS)
+        self.key(pygame.K_SPACE)
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        self.assertEqual(g.manager.wave, 1)
+        g.start_victory()
+        g.skip_cutscene()
+        self.click("menu")
+        self.assertEqual(g.state, self.G.STATE_MENU)
+
+    def test_hover_highlight_does_not_crash(self):
+        g = self.game
+        for st in (self.G.STATE_MENU, self.G.STATE_SETTINGS, self.G.STATE_PAUSED, self.G.STATE_GAME_OVER,
+                   self.G.STATE_SHOP, self.G.STATE_HOW_TO_PLAY, self.G.STATE_CREDITS):
+            g.state = st
+            for rect in g.layout_buttons().values():
+                pygame.mouse.set_pos(rect.center)
+                g.draw()
+                break
 
 
 if __name__ == "__main__":

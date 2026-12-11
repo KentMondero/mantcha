@@ -1,0 +1,11 @@
+{
+  "category": "GRAPHIC_DESIGN",
+  "mode": "ENDLESS",
+  "sfx_muted": false,
+  "bgm_muted": true,
+  "show_metrics": true,
+  "streak_popups": true,
+  "screen_shake": true,
+  "keyboard_theme": "sakura_desk",
+  "has_seen_tutorial": true
+}

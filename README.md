@@ -4,7 +4,14 @@ A top-down study-desk typing game built with **Python** and **Pygame**. Type the
 
 ## Game Modes
 - **Story Mode (20 levels + ending):** A visual-novel intro opens the run. Each level has an ant quota, then a **Giant Boss Ant** with a **countdown timer**. Beat the boss to earn Matcha Coins and open the **Upgrade Shop**. Beating the Level 20 Final Boss (the Queen Ant) plays the **Victory cutscene**, then the **End Credits** with your final stats.
-- **Endless Mode:** The classic infinite survival mode, with a boss every 5th wave. Chase score and WPM.
+- **Endless Mode:** Seamless infinite survival with no wave pop-ups or level-clear screens. Waves roll over quietly (watch the `WAVE` number on the Notepad) while speed and spawn rate keep climbing. A boss arrives every 5th wave.
+
+## First Run, Mouse & Touch
+- **How to Play:** shown automatically before your very first run, then never again (`has_seen_tutorial` in `settings_config.json`). You can reopen it any time from the Main Menu or the Pause screen.
+- **Everything is clickable/tappable:** menu modes, Start, How to Play, Settings, category cards, theme swatches, toggles, pause buttons, shop rows, Retry / Switch Bank / Main Menu. Buttons highlight on hover.
+- **88-key TKL keyboard:** the function row with PRT/SCR/PAU, the full number row, QWERTY, the nav cluster (INS/HOME/PGUP/DEL/END/PGDN) and inverted-T arrows. During play, clicking or tapping `A–Z`, `0–9`, `BKSP`, `ENTER`, `SPACE`, `.`, `F1–F3` or `ESC` does exactly what the physical key does. Keycaps animate only during gameplay.
+- **Strict mistypes:** a wrong letter wipes the word you were typing back to empty, resets your streak, flashes the keys crimson and plays the error thud.
+- **Keyboard themes** (Settings): Matcha Classic, Matcha Latte, Midnight Carbon, Retro Cyber, Sakura Desk, with a live preview.
 
 ## Ants
 | Ant | Notes |
@@ -31,20 +38,23 @@ Matcha Refill (+1 life), Bigger Cup (+1 max life), Skill Cooldown (-12% per tier
 ## Streak Pop-ups
 You get a banner every 5 streak: 5, 10 (ON FIRE), 15 (UNSTOPPABLE), 20 (MATCHA MASTER), and 25+ (GODLIKE). Banners show over the keyboard, so the word pills stay readable.
 
-## Settings (saved to `mantcha_settings.json`)
+## Settings (saved to `settings_config.json`; an old `mantcha_settings.json` is migrated automatically)
 - Word category: Networking, UI/UX, Graphic Design, Programming, Database (Query), Computer (General)
 - SFX and BGM mute (separate toggles)
 - HUD toggles: ACC/WPM display, streak pop-ups, screen shake
+- Keyboard color theme
 
 High scores are saved per category and per mode in `highscore.json`.
 
 ## Controls
-- **Menu:** `←/→` or `1`/`2` picks the mode, `ENTER` starts, `S` opens Settings, `M` mutes.
+- **Menu:** `←/→` or `1`/`2` picks the mode, `ENTER` starts, `H` opens How to Play, `S` opens Settings, `M` mutes.
+- **Settings:** `1–6` picks the word bank, `T` cycles keyboard themes, `↑/↓` + `ENTER` toggles, `ESC` saves and goes back.
 - **Cutscenes:** `ENTER`/`SPACE`/click shows the rest of the line or goes to the next one. `ESC` or `[SKIP]` skips the cutscene.
 - **Gameplay:** type letters (`BACKSPACE` deletes, `ENTER` submits). `F1` to `F3` use skills, `ESC` pauses, `CTRL+M` toggles audio.
 - **Shop:** `1` to `6` buys, `↑/↓ + ENTER` selects, `SPACE` goes to the next level.
-- **Game Over (Story):** `ENTER`/`R` retries the level from its checkpoint, `N` starts a new run, `Q` returns to the menu.
-- **Credits:** `ENTER`/`ESC` returns to the menu.
+- **Pause:** `ESC` resumes, `R` retries, `H` opens How to Play, `S` opens Settings, `Q` quits to the menu.
+- **Game Over:** `SPACE` retries (in Story it restarts the current level from its checkpoint), `B` switches the word bank, `N` starts a new Story run, `Q`/`ESC` returns to the menu.
+- **Credits:** `SPACE` starts a new Story run, `B` switches the word bank, `ENTER`/`ESC` returns to the menu.
 
 To put your name in the credits, set `CREDITS_AUTHOR` in `settings.py`.
 

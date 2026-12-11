@@ -1,8 +1,11 @@
 # audio.py
+# One audio module for desktop AND the pygbag web build (replaces audio-pygbag.py).
+# Desktop prefers .wav overrides; in the browser (sys.platform == "emscripten") it prefers .ogg.
 import array
 import math
 import os
 import random
+import sys
 import pygame
 import settings as S
 
@@ -15,7 +18,8 @@ class SoundManager:
     """
 
     SAMPLE_RATE = 44100
-    SOUND_EXT = ".wav"
+    IS_WEB = sys.platform == "emscripten"      
+    SOUND_EXT = ".ogg" if IS_WEB else ".wav"
 
     SOUND_NAMES = (
         "key_1", "key_2", "key_3", "backspace", "squish", "armor", "invalid",
