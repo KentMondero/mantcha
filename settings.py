@@ -180,6 +180,10 @@ SKIN_SHADE = (214, 168, 132)
 HAIR = (34, 26, 24)
 COIN_GOLD = (240, 190, 58)
 
+# Global ant walking-speed multiplier (1.0 = original pace). Lower = slower, calmer ants.
+# The Giant Boss is excluded: its position is driven by the boss countdown timer.
+ANT_SPEED_SCALE = 0.6
+
 # Ant Archetypes
 ANT_TYPES = {
     "worker": {

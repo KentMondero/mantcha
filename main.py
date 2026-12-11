@@ -991,7 +991,7 @@ class AntSwarmGame:
         self._text(self.font_hero, "MantCHA", S.INK_DARK, center=(panel.centerx, panel.y + 170))
         self._text(self.font_small, "Type fast. Squish ants. Save the matcha.", S.INK_MUTED,
                    center=(panel.centerx, panel.y + 202))
-        self._button(btns["play"], "PLAY ▶", S.INPUT_VALID, (72, 198, 106))
+        self._button(btns["play"], "PLAY", S.INPUT_VALID, (72, 198, 106))
         self._button(btns["howto"], "HOW TO PLAY", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
         self._button(btns["settings"], "SETTINGS", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
 
@@ -1031,9 +1031,9 @@ class AntSwarmGame:
             if sel:
                 self._text(self.font_small, "SELECTED", S.MATCHA_DEEP, midright=(r.right - 14, r.bottom - 14))
 
-        self._button(btns["start"], f"START {('STORY' if self.selected_mode == S.MODE_STORY else 'ENDLESS')} ▶",
+        self._button(btns["start"], f"START {('STORY' if self.selected_mode == S.MODE_STORY else 'ENDLESS')}",
                      S.INPUT_VALID, (72, 198, 106))
-        self._button(btns["back"], "◀ BACK", (150, 110, 100), (176, 132, 120), font=self.font_body)
+        self._button(btns["back"], "BACK", (150, 110, 100), (176, 132, 120), font=self.font_body)
 
     def draw_settings(self):
         self.draw_dim_overlay()
@@ -1334,7 +1334,7 @@ class AntSwarmGame:
         self.canvas.set_clip(None)
 
         btns = self.layout_buttons()
-        self._button(btns["retry"], "RETRY ▶ [SPACE]", S.INPUT_VALID, (72, 198, 106), font=self.font_body)
+        self._button(btns["retry"], "RETRY [SPACE]", S.INPUT_VALID, (72, 198, 106), font=self.font_body)
         bank = S.CATEGORY_LABELS[self.settings.get("category")]
         self._button(btns["bank"], f"BANK: {bank[:12]} [B]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_small)
         self._button(btns["menu"], "MAIN MENU [ESC]", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
@@ -1398,7 +1398,7 @@ class AntSwarmGame:
             up = f"UP NEXT: LEVEL {nxt}  ({m.story_quota(nxt)} ants + Giant Boss)"
             up_col = S.INK_MUTED
         self._text(self.font_body, up, up_col, center=(panel.centerx, panel.bottom - 100))
-        self._button(btns["next"], "NEXT LEVEL [SPACE] ▶", S.INPUT_VALID, (72, 198, 106),
+        self._button(btns["next"], "NEXT LEVEL [SPACE]", S.INPUT_VALID, (72, 198, 106),
                      selected=self.shop_cursor == len(S.SHOP_ITEMS))
 
     def draw_pause_modal(self):
@@ -1419,7 +1419,7 @@ class AntSwarmGame:
         for idx, line in enumerate(lines):
             self._text(self.font_body, line, S.INK_DARK, center=(panel.centerx, panel.y + 88 + idx * 30))
         b = self.layout_buttons()
-        self._button(b["resume"], "RESUME ▶ [ESC]", S.INPUT_VALID, (72, 198, 106))
+        self._button(b["resume"], "RESUME [ESC]", S.INPUT_VALID, (72, 198, 106))
         self._button(b["restart"], "RETRY LEVEL [R]" if m.is_story else "RESTART [R]", S.ACCENT_AMBER,
                      (236, 172, 66), font=self.font_body)
         self._button(b["howto"], "HOW TO PLAY [H]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
@@ -1434,7 +1434,7 @@ class AntSwarmGame:
         self._text(self.font_hero, "GAME OVER", S.INPUT_INVALID, center=(panel.centerx, panel.y + 40))
         self._text(self.font_small, m.game_over_reason or "", S.INK_MUTED, center=(panel.centerx, panel.y + 72))
         if self.new_record and m.score > 0:
-            self._text(self.font_body, "★ NEW HIGH SCORE! ★", S.ACCENT_AMBER, center=(panel.centerx, panel.y + 96))
+            self._text(self.font_body, "NEW HIGH SCORE!", S.ACCENT_AMBER, center=(panel.centerx, panel.y + 96))
         best = self.highscores.get_best(m.category, m.mode)
         reached = f"Level {m.wave} / {S.STORY_LEVELS}" if m.is_story else f"Wave {m.wave}"
         lines = [
@@ -1508,7 +1508,10 @@ class AntSwarmGame:
         for i, (arch, name, note) in enumerate(ants):
             ax = b3.x + 50 + i * 96
             ant = Ant("X", arch, y_pos=b3.y + 66)
-            ant.x = ax
+            # Walk in place: legs cycle at the ant's real (slowed) gait, plus a gentle 6 px shuffle
+            ant.phase = self.time * ant.speed * 0.28
+            ant.x = ax + math.sin(self.time * 1.2 + i) * 6
+            ant.y = b3.y + 66 + math.sin(ant.phase * 0.45) * 1.5
             self._draw_cutscene_ant(ant)
             self._text(self.font_small, name, S.INK_DARK, center=(ax - 4, b3.y + 98))
             self._text(self.font_small, note, S.INK_MUTED, center=(ax - 4, b3.y + 116))
@@ -1539,7 +1542,7 @@ class AntSwarmGame:
             self._text(self.font_small, desc, S.INK_DARK, midleft=(kr.right + 10, kr.centery))
 
         close = self.layout_buttons()["close"]
-        self._button(close, "GOT IT! START ▶ [ENTER]" if first else "BACK [ESC]", S.INPUT_VALID, (72, 198, 106),
+        self._button(close, "GOT IT! START [ENTER]" if first else "BACK [ESC]", S.INPUT_VALID, (72, 198, 106),
                      font=self.font_body)
 
     # ------------------------------------------------------------------

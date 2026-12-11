@@ -397,7 +397,7 @@ class TestExpandedAnts(ManagerTestBase):
         self.assertEqual(len(thieves), 2)
         self.assertEqual(self.gm.wave_spawned_count, 2)
         self.assertTrue(all(len(a.target_word) <= 5 for a in thieves))
-        self.assertGreater(thieves[0].speed, S.ANT_TYPES["scout"]["speed"])
+        self.assertGreater(thieves[0].speed, S.ANT_TYPES["scout"]["speed"] * S.ANT_SPEED_SCALE)
 
     def test_thief_breach_steals_coins(self):
         self.gm.coins = 10
@@ -1209,6 +1209,36 @@ class TestFirstRunFromModeSelect(UIFlowBase):
         self.assertEqual(g.state, self.G.STATE_HOW_TO_PLAY)
         self.click("close")
         self.assertEqual(g.state, self.G.STATE_PLAYING)
+
+
+class TestFontSafetyAndSpeed(UIFlowBase):
+    def test_no_font_risky_symbols_in_ui(self):
+        import glob
+        for path in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "*.py")):
+            if path.endswith("test_antswarm.py"):
+                continue
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            for ch in "▶◀★":
+                self.assertNotIn(ch, text, path)
+
+    def test_how_to_play_ants_animate(self):
+        g = self.game
+        g.open_how_to_play(self.G.STATE_MENU)
+        g.time = 0.0
+        g.draw()
+        a = pygame.image.tostring(g.canvas.subsurface(self.G.HOWTO_PANEL), "RGB")
+        g.time = 0.37
+        g.draw()
+        b = pygame.image.tostring(g.canvas.subsurface(self.G.HOWTO_PANEL), "RGB")
+        self.assertNotEqual(a, b, "ants should move between frames")
+
+    def test_ants_walk_at_scaled_speed(self):
+        a = make_ant("DNS", "worker", 0, 250)
+        self.assertAlmostEqual(a.speed, S.ANT_TYPES["worker"]["speed"] * S.ANT_SPEED_SCALE)
+        self.assertLess(S.ANT_SPEED_SCALE, 1.0)
+        boss = make_ant("BOSS", "boss", 0, 250)
+        self.assertEqual(boss.speed, S.ANT_TYPES["boss"]["speed"])
 
 
 class TestClassicTheme(UIFlowBase):

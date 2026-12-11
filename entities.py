@@ -837,7 +837,8 @@ class Ant:
         self.archetype = archetype
         spec = S.ANT_TYPES[archetype]
         self.scale = spec["scale"]
-        self.speed = spec["speed"] * speed_mult
+        scale = 1.0 if archetype == "boss" else S.ANT_SPEED_SCALE
+        self.speed = spec["speed"] * speed_mult * scale
         self.points = spec["points"]
         self.coins = spec.get("coins", 1)
         self.is_final = False
