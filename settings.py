@@ -81,7 +81,8 @@ DEFAULT_SETTINGS = {
     "show_metrics": True,
     "streak_popups": True,
     "screen_shake": True,
-    "keyboard_theme": "matcha_classic",
+    "keyboard_theme": "classic",
+    "fullscreen": False,
     "has_seen_tutorial": False,
 }
 
@@ -327,8 +328,8 @@ KEYBOARD_TKL = _build_tkl_layout()  # 88 keys
 # Keyboard color themes (frame + keycaps). Amber press / emerald kill / crimson error stay universal.
 # ----------------------------------------------------------------------
 KEYBOARD_THEMES = {
-    "matcha_classic": {
-        "name": "Matcha Classic", "frame": (214, 130, 56), "frame_edge": (150, 84, 30),
+    "classic": {
+        "name": "Classic", "frame": (214, 130, 56), "frame_edge": (150, 84, 30),
         "key": (245, 238, 220), "key_bevel": (196, 182, 150), "mod": (230, 214, 182), "mod_bevel": (178, 156, 116),
         "legend": (60, 44, 30),
     },
@@ -353,5 +354,6 @@ KEYBOARD_THEMES = {
         "legend": (131, 24, 67),
     },
 }
-KEYBOARD_THEME_ORDER = ["matcha_classic", "matcha_latte", "midnight_carbon", "retro_cyber", "sakura_desk"]
-DEFAULT_KEYBOARD_THEME = "matcha_classic"
+KEYBOARD_THEME_ORDER = ["classic", "matcha_latte", "midnight_carbon", "retro_cyber", "sakura_desk"]
+DEFAULT_KEYBOARD_THEME = "classic"
+LEGACY_THEME_KEYS = {"matcha_classic": "classic"}  # pre-rename saves

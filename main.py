@@ -41,41 +41,42 @@ class AntSwarmGame:
     STATE_INTRO = "INTRO"
     STATE_PLAYING = "PLAYING"
     STATE_HOW_TO_PLAY = "HOW_TO_PLAY"
+    STATE_MODE_SELECT = "MODE_SELECT"
     STATE_SHOP = "SHOP"
     STATE_PAUSED = "PAUSED"
     STATE_GAME_OVER = "GAME_OVER"
     STATE_VICTORY = "VICTORY"
     STATE_CREDITS = "CREDITS"
 
-    STUDENT_NAME = "JUN"
+    STUDENT_NAME = "RENZ"
 
     INTRO_BEATS = [
-        {"speaker": "JUN", "expression": "happy", "scene": "calm",
+        {"speaker": "RENZ", "expression": "happy", "scene": "calm",
          "line": "Finally home. Notes out, laptop on, and a fresh cup of sweet matcha latte right beside me."},
-        {"speaker": "JUN", "expression": "neutral", "scene": "calm",
+        {"speaker": "RENZ", "expression": "neutral", "scene": "calm",
          "line": "Twenty modules to review before finals... okay. Deep breath. Time to focus."},
-        {"speaker": "JUN", "expression": "worried", "scene": "scout",
+        {"speaker": "RENZ", "expression": "worried", "scene": "scout",
          "line": "...Huh? Something just moved next to my mug."},
-        {"speaker": "JUN", "expression": "shocked", "scene": "swarm",
+        {"speaker": "RENZ", "expression": "shocked", "scene": "swarm",
          "line": "ANTS?! A whole swarm, drawn by the sugar, marching straight for my matcha!"},
-        {"speaker": "JUN", "expression": "determined", "scene": "swarm",
+        {"speaker": "RENZ", "expression": "determined", "scene": "swarm",
          "line": "They're crawling all over my notes. I can't study like this!"},
         {"speaker": "NARRATOR", "expression": "determined", "scene": "swarm",
          "line": "Help him kill all the ants… "},
     ]
 
     VICTORY_BEATS = [
-        {"speaker": "JUN", "expression": "shocked", "scene": "peace",
+        {"speaker": "RENZ", "expression": "shocked", "scene": "peace",
          "line": "The queen is down... and the last of the swarm is gone. Is it really over?"},
-        {"speaker": "JUN", "expression": "happy", "scene": "peace",
+        {"speaker": "RENZ", "expression": "happy", "scene": "peace",
          "line": "Look at this desk. Spotless! And my matcha survived. Not a single ant in it."},
         {"speaker": "NARRATOR", "expression": "happy", "scene": "peace",
          "line": "With the colony defeated, the desk finally fell quiet. Only the soft click of keys remained."},
-        {"speaker": "JUN", "expression": "determined", "scene": "peace",
+        {"speaker": "RENZ", "expression": "determined", "scene": "peace",
          "line": "Okay. Assignments, here I come. One sip of matcha... and type."},
         {"speaker": "NARRATOR", "expression": "happy", "scene": "peace",
          "line": "He studied in peace, sipping matcha, and finished every last assignment before sunrise."},
-        {"speaker": "JUN", "expression": "happy", "scene": "peace",
+        {"speaker": "RENZ", "expression": "happy", "scene": "peace",
          "line": "Thanks for helping me type through all of that. I owe you a matcha!"},
     ]
 
@@ -89,12 +90,21 @@ class AntSwarmGame:
         highscore_path: str = S.HIGHSCORE_FILE,
     ):
         pygame.init()
-        self.screen = pygame.display.set_mode((S.WIDTH, S.HEIGHT))
-        self.canvas = pygame.Surface((S.WIDTH, S.HEIGHT))
         pygame.display.set_caption(S.TITLE)
         self.clock = pygame.time.Clock()
-
         self.settings = SettingsStore(settings_path)
+
+        # Fixed 960x640 virtual canvas; scaled to any window / monitor with letterboxing
+        self.virtual_surface = pygame.Surface((S.WIDTH, S.HEIGHT))
+        self.canvas = self.virtual_surface
+        self.scale, self.offset_x, self.offset_y = 1.0, 0, 0
+        self.fullscreen = False
+        self.windowed_size = (S.WIDTH, S.HEIGHT)
+        self.screen = pygame.display.set_mode((S.WIDTH, S.HEIGHT), pygame.RESIZABLE)
+        self.update_viewport()
+        if self.settings.get("fullscreen"):
+            self.set_fullscreen(True, persist=False)
+
         self.desk = DeskBackground()
         self.notepad = NotepadHUD()
         self.boss_screen = BossTerminalScreen()
@@ -160,10 +170,14 @@ class AntSwarmGame:
             self.selected_mode = mode
             self.settings.set("mode", mode)
 
+    def open_mode_select(self):
+        """PLAY on the main menu -> dedicated Story / Endless picker."""
+        self.set_state(self.STATE_MODE_SELECT)
+
     def start_selected_mode(self):
-        """START button. The very first run shows How to Play once, then launches."""
+        """START on the mode screen. The very first run shows How to Play once, then launches."""
         if not self.settings.get("has_seen_tutorial"):
-            self.open_how_to_play(return_state=self.STATE_MENU, pending_start=True)
+            self.open_how_to_play(return_state=self.STATE_MODE_SELECT, pending_start=True)
             return
         self._launch_selected_mode()
 
@@ -334,6 +348,50 @@ class AntSwarmGame:
             self.cutscene_ants = []
 
     # ==================================================================
+    # Display: resizable window / fullscreen with aspect-preserving scaling
+    # ==================================================================
+    @staticmethod
+    def fit_viewport(win_w: int, win_h: int) -> tuple[float, int, int]:
+        """Largest 3:2 fit inside the window -> (scale, offset_x, offset_y) for letter/pillarboxing."""
+        scale = min(win_w / S.WIDTH, win_h / S.HEIGHT) if win_w > 0 and win_h > 0 else 1.0
+        ox = int(round((win_w - S.WIDTH * scale) / 2))
+        oy = int(round((win_h - S.HEIGHT * scale) / 2))
+        return scale, ox, oy
+
+    def update_viewport(self, size: tuple[int, int] | None = None):
+        w, h = size if size is not None else self.screen.get_size()
+        self.scale, self.offset_x, self.offset_y = self.fit_viewport(w, h)
+
+    def screen_to_virtual(self, pos) -> tuple[int, int]:
+        """Physical window / touchscreen pixel -> 960x640 virtual canvas coordinate."""
+        mx, my = pos
+        vx = (mx - self.offset_x) / self.scale
+        vy = (my - self.offset_y) / self.scale
+        return int(vx), int(vy)
+
+    def mouse_pos(self) -> tuple[int, int]:
+        return self.screen_to_virtual(pygame.mouse.get_pos())
+
+    def set_fullscreen(self, on: bool, persist: bool = True):
+        try:
+            if on:
+                if not self.fullscreen:
+                    self.windowed_size = self.screen.get_size()
+                self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            else:
+                self.screen = pygame.display.set_mode(self.windowed_size, pygame.RESIZABLE)
+            self.fullscreen = on
+        except pygame.error:
+            self.screen = pygame.display.set_mode(self.windowed_size, pygame.RESIZABLE)
+            self.fullscreen = False
+        self.update_viewport()
+        if persist:
+            self.settings.set("fullscreen", self.fullscreen)
+
+    def toggle_fullscreen(self):
+        self.set_fullscreen(not self.fullscreen)
+
+    # ==================================================================
     # Input
     # ==================================================================
     def handle_events(self):
@@ -342,8 +400,10 @@ class AntSwarmGame:
                 pygame.quit()
                 sys.exit()
             # SDL turns touchscreen taps into left-clicks, so this covers mouse AND touch
+            if event.type in (pygame.VIDEORESIZE, pygame.WINDOWSIZECHANGED):
+                self.update_viewport()
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                self.handle_click(event.pos)
+                self.handle_click(self.screen_to_virtual(event.pos))
             if event.type == pygame.KEYDOWN:
                 self.handle_key(event)
 
@@ -355,7 +415,8 @@ class AntSwarmGame:
     # ------------------------------------------------------------------
     # Clickable layout: one source of truth for drawing AND hit-testing
     # ------------------------------------------------------------------
-    MENU_PANEL = pygame.Rect(140, 120, 680, 384)
+    MENU_PANEL = pygame.Rect(290, 92, 380, 456)
+    MODE_PANEL = pygame.Rect(140, 120, 680, 384)
     SETTINGS_PANEL = pygame.Rect(150, 14, 660, 612)
     PAUSE_PANEL = pygame.Rect(250, 104, 460, 432)
     SHOP_PANEL = pygame.Rect(140, 22, 680, 596)
@@ -367,11 +428,17 @@ class AntSwarmGame:
         if st == self.STATE_MENU:
             p = self.MENU_PANEL
             return {
+                "play": pygame.Rect(p.x + 50, p.y + 236, p.w - 100, 60),
+                "howto": pygame.Rect(p.x + 50, p.y + 310, p.w - 100, 48),
+                "settings": pygame.Rect(p.x + 50, p.y + 370, p.w - 100, 48),
+            }
+        if st == self.STATE_MODE_SELECT:
+            p = self.MODE_PANEL
+            return {
                 "story": pygame.Rect(p.x + 30, p.y + 92, 302, 178),
                 "endless": pygame.Rect(p.x + 348, p.y + 92, 302, 178),
-                "start": pygame.Rect(p.x + 30, p.y + 292, 286, 50),
-                "howto": pygame.Rect(p.x + 328, p.y + 292, 168, 50),
-                "settings": pygame.Rect(p.x + 508, p.y + 292, 142, 50),
+                "start": pygame.Rect(p.x + 30, p.y + 292, 410, 50),
+                "back": pygame.Rect(p.x + 456, p.y + 292, 194, 50),
             }
         if st == self.STATE_SETTINGS:
             return {key: rect for key, rect in self.settings_layout()}
@@ -413,9 +480,11 @@ class AntSwarmGame:
         st = self.state
         self.sound_mgr.play_keystroke()
         if st == self.STATE_MENU:
-            {"story": lambda: self.set_mode(S.MODE_STORY), "endless": lambda: self.set_mode(S.MODE_ENDLESS),
-             "start": self.start_selected_mode, "howto": lambda: self.open_how_to_play(self.STATE_MENU),
+            {"play": self.open_mode_select, "howto": lambda: self.open_how_to_play(self.STATE_MENU),
              "settings": lambda: self.open_settings(self.STATE_MENU)}[name]()
+        elif st == self.STATE_MODE_SELECT:
+            {"story": lambda: self.set_mode(S.MODE_STORY), "endless": lambda: self.set_mode(S.MODE_ENDLESS),
+             "start": self.start_selected_mode, "back": lambda: self.set_state(self.STATE_MENU)}[name]()
         elif st == self.STATE_SETTINGS:
             keys = self.settings_row_keys()
             if name in keys:
@@ -466,7 +535,12 @@ class AntSwarmGame:
 
     def handle_key(self, event):
         key = event.key
-        ctrl = bool(pygame.key.get_mods() & pygame.KMOD_CTRL)
+        mods = pygame.key.get_mods() | getattr(event, "mod", 0)
+        ctrl = bool(mods & pygame.KMOD_CTRL)
+        # F11 or Alt+Enter toggles fullscreen in every state (never reaches gameplay)
+        if key == pygame.K_F11 or (key in (pygame.K_RETURN, pygame.K_KP_ENTER) and mods & pygame.KMOD_ALT):
+            self.toggle_fullscreen()
+            return
         st = self.state
         # Keycap press animation ONLY while actually playing (input isolation)
         if st == self.STATE_PLAYING:
@@ -475,7 +549,7 @@ class AntSwarmGame:
             return
 
         enter = key in (pygame.K_RETURN, pygame.K_KP_ENTER)
-        if st == self.STATE_MENU:
+        if st == self.STATE_MODE_SELECT:
             if key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_UP, pygame.K_DOWN, pygame.K_TAB):
                 self.set_mode(S.MODE_ENDLESS if self.selected_mode == S.MODE_STORY else S.MODE_STORY)
                 self.sound_mgr.play_keystroke()
@@ -483,14 +557,20 @@ class AntSwarmGame:
                 self.set_mode(S.MODE_STORY)
             elif key in (pygame.K_2, pygame.K_KP2):
                 self.set_mode(S.MODE_ENDLESS)
-            elif key == pygame.K_s:
+            elif enter or key == pygame.K_SPACE:
+                self.start_selected_mode()
+            elif key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+                self.set_state(self.STATE_MENU)
+
+        elif st == self.STATE_MENU:
+            if key == pygame.K_s:
                 self.open_settings(self.STATE_MENU)
             elif key == pygame.K_h:
                 self.open_how_to_play(self.STATE_MENU)
             elif key == pygame.K_m:
                 self._toggle_all_audio()
             elif enter or key == pygame.K_SPACE:
-                self.start_selected_mode()
+                self.open_mode_select()
 
         elif st == self.STATE_SETTINGS:
             n = len(self.settings_row_keys())
@@ -628,7 +708,7 @@ class AntSwarmGame:
 
     def settings_row_keys(self) -> list[str]:
         return ([f"cat:{c}" for c in S.CATEGORIES] + [f"theme:{t}" for t in S.KEYBOARD_THEME_ORDER]
-                + [k for k, _l, _i in self.SETTINGS_TOGGLES] + ["back"])
+                + [k for k, _l, _i in self.SETTINGS_TOGGLES] + ["fullscreen", "back"])
 
     def settings_layout(self) -> list[tuple[str, pygame.Rect]]:
         p = self.SETTINGS_PANEL
@@ -639,6 +719,7 @@ class AntSwarmGame:
             out.append((f"theme:{th}", pygame.Rect(p.x + 30 + idx * 122, p.y + 218, 112, 58)))
         for j, (key, _label, _inv) in enumerate(self.SETTINGS_TOGGLES):
             out.append((key, pygame.Rect(p.x + 30 + (j % 2) * 306, p.y + 392 + (j // 2) * 44, 294, 38)))
+        out.append(("fullscreen", pygame.Rect(p.x + 30 + 306, p.y + 392 + 2 * 44, 294, 38)))
         out.append(("back", pygame.Rect(p.centerx - 150, p.bottom - 80, 300, 46)))
         return out
 
@@ -666,6 +747,8 @@ class AntSwarmGame:
             self.set_keyboard_theme(key[6:])
         elif key == "back":
             self.close_settings()
+        elif key == "fullscreen":
+            self.toggle_fullscreen()
         else:
             val = self.settings.toggle(key)
             if key == "sfx_muted":
@@ -689,7 +772,7 @@ class AntSwarmGame:
             self.screen_shake_timer = max(0.0, self.screen_shake_timer - dt)
 
         # Keycap hover highlight only where keycaps are clickable (gameplay)
-        self.keyboard.set_hover(pygame.mouse.get_pos() if self.state == self.STATE_PLAYING
+        self.keyboard.set_hover(self.mouse_pos() if self.state == self.STATE_PLAYING
                                 and pygame.mouse.get_focused() else None)
 
         if self.state in (self.STATE_INTRO, self.STATE_VICTORY):
@@ -772,7 +855,7 @@ class AntSwarmGame:
         return r
 
     def _button(self, rect: pygame.Rect, label: str, base, hover=None, font=None, selected=False):
-        hovered = rect.collidepoint(pygame.mouse.get_pos())
+        hovered = rect.collidepoint(self.mouse_pos())
         col = (hover or base) if (hovered or selected) else base
         pygame.draw.rect(self.canvas, (30, 24, 20), rect.move(0, 3), border_radius=10)
         pygame.draw.rect(self.canvas, col, rect, border_radius=10)
@@ -896,11 +979,32 @@ class AntSwarmGame:
         panel = self.MENU_PANEL
         self._panel(panel, S.ACCENT_AMBER)
         btns = self.layout_buttons()
-        mouse = pygame.mouse.get_pos()
+        # Emblem: top-down matcha mug with latte-art swirl
+        cx, cy = panel.centerx, panel.y + 86
+        pygame.draw.circle(self.canvas, (30, 22, 18), (cx + 3, cy + 5), 54)
+        pygame.draw.circle(self.canvas, (238, 232, 218), (cx, cy), 54)
+        pygame.draw.circle(self.canvas, S.MATCHA_DEEP, (cx, cy), 44)
+        pygame.draw.circle(self.canvas, S.MATCHA_BASE, (cx, cy), 40)
+        pygame.draw.arc(self.canvas, S.MATCHA_FOAM, (cx - 22, cy - 18, 44, 36), 0.3, 2.9, 4)
+        pygame.draw.arc(self.canvas, S.MATCHA_FOAM, (cx - 13, cy - 8, 26, 22), 0.3, 2.9, 3)
+        pygame.draw.circle(self.canvas, (238, 232, 218), (cx + 60, cy + 4), 14, 6)
+        self._text(self.font_hero, "MantCHA", S.INK_DARK, center=(panel.centerx, panel.y + 170))
+        self._text(self.font_small, "Type fast. Squish ants. Save the matcha.", S.INK_MUTED,
+                   center=(panel.centerx, panel.y + 202))
+        self._button(btns["play"], "PLAY ▶", S.INPUT_VALID, (72, 198, 106))
+        self._button(btns["howto"], "HOW TO PLAY", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
+        self._button(btns["settings"], "SETTINGS", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
 
-        self._text(self.font_hero, "MantCHA", S.INK_DARK, center=(panel.centerx, panel.y + 38))
-        self._text(self.font_small, "Type fast. Squish ants. Save the matcha. Survive finals week.",
-                   S.INK_MUTED, center=(panel.centerx, panel.y + 68))
+    def draw_mode_select(self):
+        self.draw_dim_overlay()
+        panel = self.MODE_PANEL
+        self._panel(panel, S.ACCENT_AMBER)
+        btns = self.layout_buttons()
+        mouse = self.mouse_pos()
+
+        self._text(self.font_hero, "CHOOSE YOUR MODE", S.INK_DARK, center=(panel.centerx, panel.y + 38))
+        self._text(self.font_small, "Click a card (or press 1 / 2), then START.", S.INK_MUTED,
+                   center=(panel.centerx, panel.y + 68))
 
         cards = [
             ("story", S.MODE_STORY, "STORY MODE", ["20 levels, boss on each", "Boss countdown timer",
@@ -929,8 +1033,7 @@ class AntSwarmGame:
 
         self._button(btns["start"], f"START {('STORY' if self.selected_mode == S.MODE_STORY else 'ENDLESS')} ▶",
                      S.INPUT_VALID, (72, 198, 106))
-        self._button(btns["howto"], "HOW TO PLAY", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
-        self._button(btns["settings"], "SETTINGS", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
+        self._button(btns["back"], "◀ BACK", (150, 110, 100), (176, 132, 120), font=self.font_body)
 
     def draw_settings(self):
         self.draw_dim_overlay()
@@ -938,7 +1041,7 @@ class AntSwarmGame:
         self._panel(panel, S.ACCENT_TEAL)
         self._text(self.font_hero, "SETTINGS", S.INK_DARK, center=(panel.centerx, panel.y + 34))
         rows = self.settings_layout()
-        mouse = pygame.mouse.get_pos()
+        mouse = self.mouse_pos()
 
         self._text(self.font_body, "IT WORD CATEGORY  (keys 1-6)", S.INK_DARK, topleft=(panel.x + 30, panel.y + 60))
         for idx, (key, r) in enumerate(rows):
@@ -974,6 +1077,9 @@ class AntSwarmGame:
                 pygame.draw.rect(self.canvas, border, r, width=3 if (selected or focus or hov) else 2, border_radius=8)
             elif key == "back":
                 self._button(r, "SAVE & BACK [ESC]", S.ACCENT_TEAL, (56, 164, 172), selected=focus)
+            elif key == "fullscreen":
+                label = "DISPLAY: FULLSCREEN" if self.fullscreen else "DISPLAY: WINDOWED"
+                self._button(r, label, (96, 84, 132), (124, 110, 168), font=self.font_body, selected=focus)
             else:
                 label, inverted = next((lbl, inv) for k, lbl, inv in self.SETTINGS_TOGGLES if k == key)
                 pygame.draw.rect(self.canvas, (246, 236, 200) if (focus or hov) else (240, 233, 214), r, border_radius=8)
@@ -1133,7 +1239,7 @@ class AntSwarmGame:
 
         # Buttons
         self.vn_skip_btn = pygame.Rect(box.x + 18, box.bottom - 40, 116, 28)
-        hov = self.vn_skip_btn.collidepoint(pygame.mouse.get_pos())
+        hov = self.vn_skip_btn.collidepoint(self.mouse_pos())
         pygame.draw.rect(self.canvas, (218, 210, 192) if hov else (234, 227, 210), self.vn_skip_btn, border_radius=7)
         pygame.draw.rect(self.canvas, (186, 176, 156), self.vn_skip_btn, width=1, border_radius=7)
         self._text(self.font_small, "[SKIP] ESC", S.INK_MUTED, center=self.vn_skip_btn.center)
@@ -1146,7 +1252,7 @@ class AntSwarmGame:
         else:
             label, base = "[NEXT >]", S.ACCENT_TEAL
         self.vn_next_btn = pygame.Rect(box.right - 172, box.bottom - 42, 156, 30)
-        hov = self.vn_next_btn.collidepoint(pygame.mouse.get_pos())
+        hov = self.vn_next_btn.collidepoint(self.mouse_pos())
         col = tuple(min(255, c + 24) for c in base) if hov else base
         pygame.draw.rect(self.canvas, col, self.vn_next_btn, border_radius=8)
         self._text(self.font_small, label, (255, 255, 255), center=self.vn_next_btn.center)
@@ -1184,7 +1290,7 @@ class AntSwarmGame:
             ("row", "100% procedural PCM audio & lo-fi BGM"),
             ("gap", ""),
             ("head", "STARRING"),
-            ("row", "Jun - the student who just wanted to study"),
+            ("row", "Renz - the student who just wanted to study"),
             ("row", "The Queen Ant & her very hungry colony"),
             ("row", "One heroic cup of matcha latte"),
             ("gap", ""),
@@ -1253,7 +1359,7 @@ class AntSwarmGame:
                    midright=(panel.right - 30, cy))
 
         btns = self.layout_buttons()
-        mouse = pygame.mouse.get_pos()
+        mouse = self.mouse_pos()
         for i, item in enumerate(S.SHOP_ITEMS):
             r = btns[f"buy{i}"]
             focus = self.shop_cursor == i
@@ -1294,8 +1400,6 @@ class AntSwarmGame:
         self._text(self.font_body, up, up_col, center=(panel.centerx, panel.bottom - 100))
         self._button(btns["next"], "NEXT LEVEL [SPACE] ▶", S.INPUT_VALID, (72, 198, 106),
                      selected=self.shop_cursor == len(S.SHOP_ITEMS))
-        self._text(self.font_small, "Click/tap or [1-6] to buy · row 1 = Heal/Refill · [SPACE] Next Level · [M] Mute",
-                   S.INK_MUTED, center=(panel.centerx, panel.bottom - 20))
 
     def draw_pause_modal(self):
         m = self.manager
@@ -1321,8 +1425,6 @@ class AntSwarmGame:
         self._button(b["howto"], "HOW TO PLAY [H]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_body)
         self._button(b["settings"], "SETTINGS [S]", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
         self._button(b["menu"], "QUIT TO MENU [Q]", (150, 110, 100), (176, 132, 120), font=self.font_body)
-        self._text(self.font_small, "[M] Mute   ·   click / tap any button", S.INK_MUTED,
-                   center=(panel.centerx, panel.bottom - 20))
 
     def draw_game_over_modal(self):
         m = self.manager
@@ -1349,8 +1451,6 @@ class AntSwarmGame:
         self._button(b["retry"], "RETRY [SPACE]", S.INPUT_VALID, (72, 198, 106), font=self.font_body)
         self._button(b["bank"], "SWITCH BANK [B]", S.ACCENT_AMBER, (236, 172, 66), font=self.font_small)
         self._button(b["menu"], "MENU [Q]", S.ACCENT_TEAL, (56, 164, 172), font=self.font_body)
-        hint = "Story: RETRY restarts this level · [N] New Run · [M] Mute" if m.is_story else "[M] Mute · click / tap any button"
-        self._text(self.font_small, hint, S.INK_MUTED, center=(panel.centerx, panel.bottom - 28))
 
     def draw_how_to_play(self):
         self.draw_dim_overlay(190)
@@ -1454,6 +1554,8 @@ class AntSwarmGame:
             self.draw_game_scene()
             if st == self.STATE_MENU:
                 self.draw_menu()
+            elif st == self.STATE_MODE_SELECT:
+                self.draw_mode_select()
             elif st == self.STATE_SETTINGS:
                 self.draw_settings()
             elif st == self.STATE_HOW_TO_PLAY:
@@ -1470,8 +1572,19 @@ class AntSwarmGame:
             amp = 6.0 * min(1.0, self.screen_shake_timer / 0.45)
             shake_x = int(round(math.sin(self.screen_shake_timer * 85.0) * amp))
             shake_y = int(round(math.cos(self.screen_shake_timer * 74.0) * amp))
-        self.screen.fill((36, 24, 14))
-        self.screen.blit(self.canvas, (shake_x, shake_y))
+        self.present(shake_x, shake_y)
+
+    def present(self, shake_x: int = 0, shake_y: int = 0):
+        """Scale the 960x640 virtual canvas into the window, centered with letter/pillarboxing."""
+        self.update_viewport()  # cheap; keeps mapping right after any OS-level resize
+        self.screen.fill((18, 12, 8))
+        if abs(self.scale - 1.0) < 1e-6:
+            self.screen.blit(self.virtual_surface, (self.offset_x + shake_x, self.offset_y + shake_y))
+        else:
+            size = (max(1, int(round(S.WIDTH * self.scale))), max(1, int(round(S.HEIGHT * self.scale))))
+            scaled = pygame.transform.smoothscale(self.virtual_surface, size)
+            self.screen.blit(scaled, (self.offset_x + int(shake_x * self.scale),
+                                      self.offset_y + int(shake_y * self.scale)))
         pygame.display.flip()
 
     def run(self):

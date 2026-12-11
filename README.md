@@ -11,7 +11,7 @@ A top-down study-desk typing game built with **Python** and **Pygame**. Type the
 - **Everything is clickable/tappable:** menu modes, Start, How to Play, Settings, category cards, theme swatches, toggles, pause buttons, shop rows, Retry / Switch Bank / Main Menu. Buttons highlight on hover.
 - **88-key TKL keyboard:** the function row with PRT/SCR/PAU, the full number row, QWERTY, the nav cluster (INS/HOME/PGUP/DEL/END/PGDN) and inverted-T arrows. During play, clicking or tapping `A–Z`, `0–9`, `BKSP`, `ENTER`, `SPACE`, `.`, `F1–F3` or `ESC` does exactly what the physical key does. Keycaps animate only during gameplay.
 - **Strict mistypes:** a wrong letter wipes the word you were typing back to empty, resets your streak, flashes the keys crimson and plays the error thud.
-- **Keyboard themes** (Settings): Matcha Classic, Matcha Latte, Midnight Carbon, Retro Cyber, Sakura Desk, with a live preview.
+- **Keyboard themes** (Settings): Classic, Matcha Latte, Midnight Carbon, Retro Cyber, Sakura Desk, with a live preview.
 
 ## Ants
 | Ant | Notes |
@@ -43,11 +43,14 @@ You get a banner every 5 streak: 5, 10 (ON FIRE), 15 (UNSTOPPABLE), 20 (MATCHA M
 - SFX and BGM mute (separate toggles)
 - HUD toggles: ACC/WPM display, streak pop-ups, screen shake
 - Keyboard color theme
+- Display: windowed or fullscreen (`fullscreen` in `settings_config.json`)
 
 High scores are saved per category and per mode in `highscore.json`.
 
 ## Controls
-- **Menu:** `←/→` or `1`/`2` picks the mode, `ENTER` starts, `H` opens How to Play, `S` opens Settings, `M` mutes.
+- **Menu:** PLAY (`ENTER`/`SPACE`) opens Mode Select, `H` opens How to Play, `S` opens Settings, `M` mutes.
+- **Mode Select:** `←/→` or `1`/`2` picks Story or Endless, `ENTER`/`SPACE` or START launches, `ESC` or BACK returns to the menu.
+- **Display (any screen):** `F11` or `Alt+Enter` toggles fullscreen. The window can also be resized freely; the game keeps its 3:2 shape with black bars, and clicks/taps stay accurate.
 - **Settings:** `1–6` picks the word bank, `T` cycles keyboard themes, `↑/↓` + `ENTER` toggles, `ESC` saves and goes back.
 - **Cutscenes:** `ENTER`/`SPACE`/click shows the rest of the line or goes to the next one. `ESC` or `[SKIP]` skips the cutscene.
 - **Gameplay:** type letters (`BACKSPACE` deletes, `ENTER` submits). `F1` to `F3` use skills, `ESC` pauses, `CTRL+M` toggles audio.

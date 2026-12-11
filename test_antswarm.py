@@ -616,7 +616,9 @@ class TestGameStateFlow(unittest.TestCase):
         g = self.game
         self.assertEqual(g.state, self.G.STATE_MENU)
         g.set_mode(S.MODE_STORY)
-        self.key(pygame.K_RETURN)
+        self.key(pygame.K_RETURN)  # MENU -> MODE_SELECT
+        self.assertEqual(self.game.state, self.G.STATE_MODE_SELECT)
+        self.key(pygame.K_RETURN)  # START
         self.assertEqual(g.state, self.G.STATE_INTRO)
         # Walk through the intro with ENTER (reveal + next per beat)
         for _ in range(len(self.G.INTRO_BEATS) * 2):
@@ -667,7 +669,9 @@ class TestGameStateFlow(unittest.TestCase):
     def test_endless_mode_skips_intro_and_never_interrupts(self):
         g = self.game
         g.set_mode(S.MODE_ENDLESS)
-        self.key(pygame.K_RETURN)
+        self.key(pygame.K_RETURN)  # MENU -> MODE_SELECT
+        self.assertEqual(self.game.state, self.G.STATE_MODE_SELECT)
+        self.key(pygame.K_RETURN)  # START
         self.assertEqual(g.state, self.G.STATE_PLAYING)
         self.assertFalse(g.manager.is_story)
         for _ in range(3):
@@ -982,6 +986,7 @@ class TestFirstRunTutorial(UIFlowBase):
         g = self.game
         self.assertFalse(g.settings.get("has_seen_tutorial"))
         g.set_mode(S.MODE_STORY)
+        self.click("play")
         self.click("start")
         self.assertEqual(g.state, self.G.STATE_HOW_TO_PLAY)
         self.click("close")
@@ -1016,8 +1021,8 @@ class TestFirstRunTutorial(UIFlowBase):
 class TestKeyboardThemes(UIFlowBase):
     def test_five_themes_with_spec_colors(self):
         self.assertEqual(len(S.KEYBOARD_THEME_ORDER), 5)
-        self.assertEqual(S.KEYBOARD_THEMES["matcha_classic"]["frame"], (0xD6, 0x82, 0x38))
-        self.assertEqual(S.KEYBOARD_THEMES["matcha_classic"]["key"], (0xF5, 0xEE, 0xDC))
+        self.assertEqual(S.KEYBOARD_THEMES["classic"]["frame"], (0xD6, 0x82, 0x38))
+        self.assertEqual(S.KEYBOARD_THEMES["classic"]["key"], (0xF5, 0xEE, 0xDC))
         self.assertEqual(S.KEYBOARD_THEMES["midnight_carbon"]["frame"], (0x1E, 0x29, 0x3B))
         self.assertEqual(S.KEYBOARD_THEMES["retro_cyber"]["key"], (0xE0, 0xE7, 0xFF))
 
@@ -1052,10 +1057,14 @@ class TestKeyboardThemes(UIFlowBase):
 class TestClickableScreens(UIFlowBase):
     def test_menu_buttons(self):
         g = self.game
+        self.click("play")
+        self.assertEqual(g.state, self.G.STATE_MODE_SELECT)
         self.click("endless")
         self.assertEqual(g.selected_mode, S.MODE_ENDLESS)
         self.click("story")
         self.assertEqual(g.selected_mode, S.MODE_STORY)
+        self.click("back")
+        self.assertEqual(g.state, self.G.STATE_MENU)
         self.click("settings")
         self.assertEqual(g.state, self.G.STATE_SETTINGS)
         self.click("cat:DATABASE")
@@ -1063,6 +1072,7 @@ class TestClickableScreens(UIFlowBase):
         self.click("sfx_muted")
         self.snd.set_sfx_muted.assert_called_with(True)
         self.click("back")
+        self.click("play")
         self.click("start")
         self.assertEqual(g.state, self.G.STATE_INTRO)
 
@@ -1144,6 +1154,149 @@ class TestClickableScreens(UIFlowBase):
                 pygame.mouse.set_pos(rect.center)
                 g.draw()
                 break
+
+
+# ======================================================================
+# Two-step start flow, "Classic" theme, fullscreen / resizable scaling
+# ======================================================================
+class TestModeSelectFlow(UIFlowBase):
+    def test_menu_play_mode_select_start(self):
+        g = self.game
+        self.assertEqual(set(g.layout_buttons()), {"play", "howto", "settings"})
+        self.click("play")
+        self.assertEqual(g.state, self.G.STATE_MODE_SELECT)
+        self.assertEqual(set(g.layout_buttons()), {"story", "endless", "start", "back"})
+        self.click("endless")
+        self.click("start")
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        self.assertFalse(g.manager.is_story)
+        g.go_menu()
+        self.click("play")
+        self.click("story")
+        self.click("start")
+        self.assertEqual(g.state, self.G.STATE_INTRO)
+
+    def test_mode_select_keyboard_and_back(self):
+        g = self.game
+        self.key(pygame.K_SPACE)
+        self.assertEqual(g.state, self.G.STATE_MODE_SELECT)
+        self.key(pygame.K_2)
+        self.assertEqual(g.selected_mode, S.MODE_ENDLESS)
+        self.key(pygame.K_ESCAPE)
+        self.assertEqual(g.state, self.G.STATE_MENU)
+        self.key(pygame.K_RETURN)
+        self.key(pygame.K_RETURN)
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+
+    def test_mode_select_draws(self):
+        self.click("play")
+        self.game.draw()
+
+    def test_no_bottom_hint_strip_text(self):
+        import inspect
+        src = inspect.getsource(self.G)
+        self.assertNotIn("click / tap any button", src)
+
+
+class TestFirstRunFromModeSelect(UIFlowBase):
+    first_run = True
+
+    def test_start_shows_tutorial_then_launches(self):
+        g = self.game
+        self.click("play")
+        self.click("endless")
+        self.click("start")
+        self.assertEqual(g.state, self.G.STATE_HOW_TO_PLAY)
+        self.click("close")
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+
+
+class TestClassicTheme(UIFlowBase):
+    def test_first_theme_is_classic(self):
+        first = S.KEYBOARD_THEME_ORDER[0]
+        self.assertEqual(first, "classic")
+        self.assertEqual(S.KEYBOARD_THEMES[first]["name"], "Classic")
+        self.assertEqual(S.KEYBOARD_THEMES[first]["frame"], (0xD6, 0x82, 0x38))
+        self.assertEqual(S.KEYBOARD_THEMES[first]["key"], (0xF5, 0xEE, 0xDC))
+        self.assertEqual(S.DEFAULT_KEYBOARD_THEME, "classic")
+        self.assertNotIn("Matcha Classic", [t["name"] for t in S.KEYBOARD_THEMES.values()])
+
+    def test_old_matcha_classic_save_migrates(self):
+        with open(self.settings_path, "w", encoding="utf-8") as f:
+            f.write('{"keyboard_theme": "matcha_classic"}')
+        self.assertEqual(SettingsStore(self.settings_path).get("keyboard_theme"), "classic")
+
+
+class TestDisplayScaling(UIFlowBase):
+    def test_fit_viewport_letterbox_and_pillarbox(self):
+        fit = self.G.fit_viewport
+        self.assertEqual(fit(960, 640), (1.0, 0, 0))
+        scale, ox, oy = fit(1920, 1080)          # 16:9 monitor -> pillarbox
+        self.assertAlmostEqual(scale, 1080 / 640)
+        self.assertEqual(oy, 0)
+        self.assertEqual(ox, round((1920 - 960 * scale) / 2))
+        scale, ox, oy = fit(1200, 1000)          # tall window -> letterbox
+        self.assertAlmostEqual(scale, 1.25)
+        self.assertEqual((ox, oy), (0, 100))
+
+    def test_screen_to_virtual_fullscreen_1080p(self):
+        g = self.game
+        g.update_viewport((1920, 1080))
+        s, ox, oy = g.scale, g.offset_x, g.offset_y
+        for vx, vy in [(0, 0), (480, 320), (959, 639), (865, 118)]:
+            phys = (ox + vx * s + 0.5, oy + vy * s + 0.5)
+            self.assertEqual(g.screen_to_virtual(phys), (vx, vy))
+
+    def test_screen_to_virtual_resized_window(self):
+        g = self.game
+        g.update_viewport((1200, 1000))          # scale 1.25, 100 px bars top/bottom
+        self.assertEqual(g.screen_to_virtual((600, 500)), (480, 320))
+        self.assertEqual(g.screen_to_virtual((0, 100)), (0, 0))
+        vx, vy = g.screen_to_virtual((600, 50))  # click on the letterbox bar
+        self.assertLess(vy, 0)
+
+    def test_scaled_clicks_hit_buttons_and_keycaps(self):
+        g = self.game
+        g.update_viewport((1920, 1080))
+        to_phys = lambda p: (g.offset_x + (p[0] + 0.5) * g.scale, g.offset_y + (p[1] + 0.5) * g.scale)
+        g.handle_click(g.screen_to_virtual(to_phys(g.layout_buttons()["play"].center)))
+        self.assertEqual(g.state, self.G.STATE_MODE_SELECT)
+        g.handle_click(g.screen_to_virtual(to_phys(g.layout_buttons()["endless"].center)))
+        g.handle_click(g.screen_to_virtual(to_phys(g.layout_buttons()["start"].center)))
+        self.assertEqual(g.state, self.G.STATE_PLAYING)
+        m = g.manager
+        m.ants = [make_ant("DNS", "worker", 300, 250)]
+        for k in "DNS":
+            g.handle_click(g.screen_to_virtual(to_phys(g.keyboard.key_by_id[k]["rect"].center)))
+        self.assertEqual(m.ants, [])
+        g.present()  # scaled blit path
+
+    def test_mouse_button_event_is_mapped(self):
+        g = self.game
+        g.update_viewport((1920, 1080))
+        target = g.layout_buttons()["play"].center
+        phys = (int(g.offset_x + (target[0] + 0.5) * g.scale), int(g.offset_y + (target[1] + 0.5) * g.scale))
+        pygame.event.clear()
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=phys))
+        g.handle_events()
+        self.assertEqual(g.state, self.G.STATE_MODE_SELECT)
+
+    def test_fullscreen_toggle_button_f11_alt_enter_persist(self):
+        g = self.game
+        g.open_settings()
+        self.click("fullscreen")
+        state_after_click = g.fullscreen
+        self.assertEqual(SettingsStore(self.settings_path).get("fullscreen"), state_after_click)
+        g.set_fullscreen(False)
+        self.key(pygame.K_F11)
+        self.assertEqual(g.settings.get("fullscreen"), g.fullscreen)
+        g.set_fullscreen(False)
+        g.handle_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r", mod=pygame.KMOD_LALT))
+        self.assertEqual(g.settings.get("fullscreen"), g.fullscreen)
+        self.assertEqual(g.state, self.G.STATE_SETTINGS, "Alt+Enter never acts as ENTER")
+        g.set_fullscreen(False)
+        self.assertFalse(g.fullscreen)
+        self.assertEqual(g.screen.get_size(), g.windowed_size)
 
 
 if __name__ == "__main__":

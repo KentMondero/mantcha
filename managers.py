@@ -71,7 +71,8 @@ class SettingsStore:
     first-run `has_seen_tutorial` flag in settings_config.json (migrates legacy mantcha_settings.json).
     """
 
-    BOOL_KEYS = ("sfx_muted", "bgm_muted", "show_metrics", "streak_popups", "screen_shake", "has_seen_tutorial")
+    BOOL_KEYS = ("sfx_muted", "bgm_muted", "show_metrics", "streak_popups", "screen_shake", "has_seen_tutorial",
+                 "fullscreen")
 
     def __init__(self, filepath: str = S.SETTINGS_FILE):
         self.filepath = filepath
@@ -99,8 +100,9 @@ class SettingsStore:
             self.data["category"] = raw["category"]
         if raw.get("mode") in (S.MODE_STORY, S.MODE_ENDLESS):
             self.data["mode"] = raw["mode"]
-        if raw.get("keyboard_theme") in S.KEYBOARD_THEMES:
-            self.data["keyboard_theme"] = raw["keyboard_theme"]
+        theme = S.LEGACY_THEME_KEYS.get(raw.get("keyboard_theme"), raw.get("keyboard_theme"))
+        if theme in S.KEYBOARD_THEMES:
+            self.data["keyboard_theme"] = theme
         for key in self.BOOL_KEYS:
             if isinstance(raw.get(key), bool):
                 self.data[key] = raw[key]

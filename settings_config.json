@@ -1,11 +1,12 @@
 {
-  "category": "GRAPHIC_DESIGN",
-  "mode": "ENDLESS",
+  "category": "NETWORKING",
+  "mode": "STORY",
   "sfx_muted": false,
   "bgm_muted": true,
   "show_metrics": true,
   "streak_popups": true,
   "screen_shake": true,
   "keyboard_theme": "sakura_desk",
+  "fullscreen": false,
   "has_seen_tutorial": true
 }
